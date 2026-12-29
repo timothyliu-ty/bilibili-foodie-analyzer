@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 from typing import Any
@@ -115,19 +116,19 @@ def extract_stores(
     raw_mentions: list[RawMention] = []
     context_hint = f"标题: {meta.title} | UP主: {meta.owner_name} | 简介: {meta.desc[:400]}"
 
-    # 1. Audio pass (streaming Qwen-Omni per chunk, grounded by chunk start_sec)
-    for chunk in manifest.audio_chunks:
+    # 1. Audio pass (streaming Qwen-Omni per chunk in parallel, grounded by chunk start_sec)
+    def _run_audio(chunk):
         text, usage = client.analyze_audio_chunk(
             chunk_path=chunk.path,  # type: ignore[arg-type]
             start_sec=chunk.start_sec,
             end_sec=chunk.end_sec,
             context_hint=context_hint,
         )
-        total_usage = total_usage.add(usage)
+        mentions: list[RawMention] = []
         try:
             data = extract_json_payload(text)
         except ValueError:
-            continue
+            return mentions, usage
         items = data.get("mentions", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
         for row in items:
             if not isinstance(row, dict) or not row.get("name"):
@@ -135,9 +136,8 @@ def extract_stores(
             rel = row.get("relative_sec")
             ts = chunk.start_sec
             if isinstance(rel, (int, float)):
-                # Clamp relative offset strictly inside the chunk bounds
                 ts = min(chunk.end_sec, max(chunk.start_sec, chunk.start_sec + float(rel)))
-            raw_mentions.append(
+            mentions.append(
                 RawMention(
                     name=str(row["name"]).strip(),
                     source="audio",
@@ -148,17 +148,19 @@ def extract_stores(
                     visited=bool(row.get("visited", True)),
                 )
             )
+        return mentions, usage
 
-    # 2. Vision pass (batched keyframes with ground-truth ffmpeg pts_sec)
+    # 2. Vision pass (batched keyframes in parallel with ground-truth ffmpeg pts_sec)
     frames = manifest.keyframes
-    for start in range(0, len(frames), vision_batch_size):
-        batch = frames[start : start + vision_batch_size]
+    frame_batches = [frames[start : start + vision_batch_size] for start in range(0, len(frames), vision_batch_size)]
+
+    def _run_vision(batch):
         text, usage = client.analyze_keyframe_batch(batch, context_hint=context_hint)
-        total_usage = total_usage.add(usage)
+        mentions: list[RawMention] = []
         try:
             data = extract_json_payload(text)
         except ValueError:
-            continue
+            return mentions, usage
         items = data.get("detections", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
         batch_pts = [f.pts_sec for f in batch]
         for row in items:
@@ -166,12 +168,11 @@ def extract_stores(
                 continue
             raw_pts = row.get("pts_sec")
             if isinstance(raw_pts, (int, float)) and batch_pts:
-                # Snap to nearest real ffmpeg frame pts inside this batch
                 snapped = min(batch_pts, key=lambda p: abs(p - float(raw_pts)))
             else:
                 snapped = batch_pts[0] if batch_pts else None
             kind = "signage" if str(row.get("kind", "")).lower() == "signage" else "caption"
-            raw_mentions.append(
+            mentions.append(
                 RawMention(
                     name=str(row["name"]).strip(),
                     source=kind,
@@ -182,6 +183,19 @@ def extract_stores(
                     raw_text=str(row.get("raw_text") or "").strip(),
                 )
             )
+        return mentions, usage
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        audio_futures = [pool.submit(_run_audio, c) for c in manifest.audio_chunks]
+        vision_futures = [pool.submit(_run_vision, b) for b in frame_batches]
+        for fut in audio_futures:
+            mentions, usage = fut.result()
+            total_usage = total_usage.add(usage)
+            raw_mentions.extend(mentions)
+        for fut in vision_futures:
+            mentions, usage = fut.result()
+            total_usage = total_usage.add(usage)
+            raw_mentions.extend(mentions)
 
     # 3. Fusion & deduplication pass
     fusion_input = {

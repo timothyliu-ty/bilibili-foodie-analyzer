@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 from difflib import SequenceMatcher
@@ -376,12 +377,10 @@ def enrich_stores(
             lats = sorted(p[1] for p in pts)
             city_medians[ckey] = (lngs[len(lngs) // 2], lats[len(lats) // 2])
 
-    mapped_stores: list[EnrichedStore] = []
-    unmapped_stores: list[EnrichedStore] = []
-
+    # Run cluster outlier filter first so enrichers see the final verified POI per store
+    final_pois: list[CandidatePOI | None] = []
     for i, store in enumerate(stores):
         poi = chosen_pois[i]
-        conf = confidences[i]
         if poi is not None:
             ckey = (poi.city or store.city or "").replace("市", "")
             median = city_medians.get(ckey)
@@ -389,6 +388,25 @@ def enrich_stores(
                 dist_km = haversine_m(poi.wgs_lng, poi.wgs_lat, median[0], median[1]) / 1000.0
                 if dist_km > max_cluster_outlier_km and not _clue_matches_candidate(store.branch_clue, poi):
                     poi = None
+        final_pois.append(poi)
+
+    # Pre-fetch pluggable enrichers (e.g., Bailian web search) concurrently across stores
+    enricher_results: list[list[tuple[dict[str, Any], UsageStats]]] = [[] for _ in stores]
+    if enrichers and stores:
+        def _run_store_enrichers(idx: int) -> list[tuple[dict[str, Any], UsageStats]]:
+            return [enr.enrich_store(stores[idx], final_pois[idx]) for enr in enrichers]
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(_run_store_enrichers, i) for i in range(len(stores))]
+            for i, fut in enumerate(futs):
+                enricher_results[i] = fut.result()
+
+    mapped_stores: list[EnrichedStore] = []
+    unmapped_stores: list[EnrichedStore] = []
+
+    for i, store in enumerate(stores):
+        poi = final_pois[i]
+        conf = confidences[i]
 
         field_sources: dict[str, FieldSource] = {}
         rating: str | None = None
@@ -408,9 +426,7 @@ def enrich_stores(
                 open_hours = poi.open_hours
                 field_sources["open_hours"] = FieldSource(source="高德", verified=True)
 
-        # Run pluggable enrichers (e.g., Bailian web search for Dianping fields)
-        for enricher in enrichers:
-            extra, usage = enricher.enrich_store(store, poi)
+        for extra, usage in enricher_results[i]:
             total_usage = total_usage.add(usage)
             src_meta = extra.get("_field_source")
             if not isinstance(src_meta, FieldSource):
