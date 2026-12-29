@@ -55,12 +55,12 @@ class Settings(BaseModel):
         cache_dir = Path(cache_raw) if cache_raw is not None else Path("cache")
 
         return cls(
-            dashscope_api_key=_clean_env("DASHSCOPE_API_KEY"),
+            dashscope_api_key=_clean_env("BAILIAN_API_KEY") or _clean_env("DASHSCOPE_API_KEY"),
             dashscope_base_url=_clean_env("DASHSCOPE_BASE_URL") or DEFAULT_DASHSCOPE_BASE_URL,
             qwen_audio_model=_clean_env("QWEN_AUDIO_MODEL") or DEFAULT_QWEN_AUDIO_MODEL,
             qwen_vision_model=_clean_env("QWEN_VISION_MODEL") or DEFAULT_QWEN_VISION_MODEL,
             qwen_search_model=_clean_env("QWEN_SEARCH_MODEL") or DEFAULT_QWEN_SEARCH_MODEL,
-            amap_api_key=_clean_env("AMAP_API_KEY"),
+            amap_api_key=_clean_env("AMAP_WEBSERVICE_KEY") or _clean_env("AMAP_API_KEY"),
             amap_qps=amap_qps,
             bilibili_cookie=_clean_env("BILIBILI_COOKIE"),
             cache_dir=cache_dir,

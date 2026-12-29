@@ -12,7 +12,9 @@ def test_cli_doctor_reports_missing_keys_and_passes_when_mocked(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.delenv("BAILIAN_API_KEY", raising=False)
     monkeypatch.delenv("AMAP_API_KEY", raising=False)
+    monkeypatch.delenv("AMAP_WEBSERVICE_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
 
     rc = main(["doctor"])
