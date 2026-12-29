@@ -16,10 +16,7 @@ from bili_foodie.cache import StageCache, cache_scope_id, compute_cache_key
 from bili_foodie.config import Settings
 from bili_foodie.models import SubtitleLine, VideoMeta
 
-DEFAULT_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-)
+DEFAULT_USER_AGENT = "Mozilla/5.0"
 _BVID_RE = re.compile(r"(BV[0-9A-Za-z]{10})")
 _AVID_RE = re.compile(r"(?:^|/)av(\d+)(?:\b|/)", re.IGNORECASE)
 
