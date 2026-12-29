@@ -1,0 +1,86 @@
+{
+  "vectors": [
+    {
+      "name": "empty",
+      "durations": [],
+      "distances": [],
+      "start_idx": null,
+      "expected_order": [],
+      "expected_duration": 0,
+      "expected_distance": 0,
+      "exact": true
+    },
+    {
+      "name": "single",
+      "durations": [[0]],
+      "distances": [[0]],
+      "start_idx": null,
+      "expected_order": [0],
+      "expected_duration": 0,
+      "expected_distance": 0,
+      "exact": true
+    },
+    {
+      "name": "asymmetric_5_free_start",
+      "durations": [
+        [0, 10, 90, 90, 90],
+        [90, 0, 10, 90, 90],
+        [90, 90, 0, 10, 90],
+        [90, 90, 90, 0, 10],
+        [90, 90, 90, 90, 0]
+      ],
+      "distances": [
+        [0, 100, 900, 900, 900],
+        [900, 0, 100, 900, 900],
+        [900, 900, 0, 100, 900],
+        [900, 900, 900, 0, 100],
+        [900, 900, 900, 900, 0]
+      ],
+      "start_idx": null,
+      "expected_order": [0, 1, 2, 3, 4],
+      "expected_duration": 40,
+      "expected_distance": 400,
+      "exact": true
+    },
+    {
+      "name": "asymmetric_5_fixed_start",
+      "durations": [
+        [0, 50, 10, 80, 90],
+        [10, 0, 80, 12, 90],
+        [80, 15, 0, 80, 90],
+        [90, 90, 90, 0, 5],
+        [90, 90, 90, 90, 0]
+      ],
+      "distances": [
+        [0, 500, 100, 800, 900],
+        [100, 0, 800, 120, 900],
+        [800, 150, 0, 800, 900],
+        [900, 900, 900, 0, 50],
+        [900, 900, 900, 900, 0]
+      ],
+      "start_idx": 0,
+      "expected_order": [0, 2, 1, 3, 4],
+      "expected_duration": 42,
+      "expected_distance": 420,
+      "exact": true
+    },
+    {
+      "name": "tie_break_by_distance",
+      "durations": [
+        [0, 20, 20],
+        [20, 0, 20],
+        [20, 20, 0]
+      ],
+      "distances": [
+        [0, 500, 100],
+        [500, 0, 500],
+        [500, 100, 0]
+      ],
+      "start_idx": 0,
+      "expected_order": [0, 2, 1],
+      "expected_duration": 40,
+      "expected_distance": 200,
+      "exact": true
+    }
+  ]
+}
