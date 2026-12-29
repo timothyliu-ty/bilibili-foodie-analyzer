@@ -1,0 +1,3 @@
+{
+  "install": "bash -euo pipefail -c 'if ! command -v ffmpeg >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg; fi; [ -x .venv/bin/python ] || python3 -m venv .venv; .venv/bin/pip install --quiet --upgrade pip setuptools wheel yt-dlp; .venv/bin/pip install --quiet --no-build-isolation -e \".[dev]\"; touch ~/.bashrc; sed -i \"/case \\$- in/,/esac/d\" ~/.bashrc 2>/dev/null || true; LINE=\"export PATH=\\\"$(pwd)/.venv/bin:\\$PATH\\\"\"; grep -qxF \"$LINE\" ~/.bashrc || echo \"$LINE\" >> ~/.bashrc'"
+}
