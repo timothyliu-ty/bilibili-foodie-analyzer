@@ -8,8 +8,8 @@ from difflib import SequenceMatcher
 from typing import Any, Protocol
 from urllib.parse import quote, urlencode
 
-from bili_foodie.amap_client import AmapClient, AmapError
-from bili_foodie.cache import StageCache, compute_cache_key
+from bili_foodie.amap_client import AmapAuthError, AmapClient, AmapError, AmapQuotaError
+from bili_foodie.cache import StageCache, cache_scope_id, compute_cache_key
 from bili_foodie.geo import gcj02_to_wgs84, haversine_m
 from bili_foodie.ingest import build_bilibili_jump_url
 from bili_foodie.models import (
@@ -83,7 +83,10 @@ def _name_similarity(a: str, b: str) -> float:
     if na in nb or nb in na:
         shorter = min(len(na), len(nb))
         longer = max(len(na), len(nb))
-        return max(0.78, shorter / longer)
+        ratio = shorter / longer
+        if shorter >= 2 and ratio >= 0.5:
+            return max(0.78, ratio)
+        return ratio
     return SequenceMatcher(None, na, nb).ratio()
 
 
@@ -312,21 +315,24 @@ def enrich_stores(
     enrichers: list[StoreEnricher],
     cache: StageCache,
     force_refresh: bool = False,
-    similarity_threshold: float = 0.50,
+    similarity_threshold: float = 0.65,
     max_cluster_outlier_km: float = 60.0,
 ) -> tuple[EnrichmentResult, UsageStats]:
     """Resolve Amap POIs, disambiguate chain branches, merge Dianping enrichment, and keep unmapped stores."""
+    scope = cache_scope_id(meta.bvid, meta.page)
     cache_key = compute_cache_key(
         {
             "stage": "04_enriched",
             "bvid": meta.bvid,
-            "store_ids": [s.id for s in extraction.stores],
-            "store_names": [s.name for s in extraction.stores],
+            "page": meta.page,
+            "stores": [
+                (s.id, s.name, s.first_seen_sec, s.branch_clue, s.city) for s in extraction.stores
+            ],
             "enricher_count": len(enrichers),
         }
     )
     if not force_refresh:
-        cached = cache.load(meta.bvid, "04_enriched", cache_key, EnrichmentResult)
+        cached = cache.load(scope, "04_enriched", cache_key, EnrichmentResult)
         if cached is not None:
             return cached, UsageStats()
 
@@ -343,6 +349,8 @@ def enrich_stores(
             raw_pois = amap.place_text(query, city=city)
             if not raw_pois and store.branch_clue:
                 raw_pois = amap.place_text(store.name, city=city)
+        except (AmapAuthError, AmapQuotaError):
+            raise
         except AmapError:
             raw_pois = []
 
@@ -496,5 +504,5 @@ def enrich_stores(
         unmapped_stores=unmapped_stores,
         total_extracted=len(stores),
     )
-    cache.save(meta.bvid, "04_enriched", cache_key, result)
+    cache.save(scope, "04_enriched", cache_key, result)
     return result, total_usage

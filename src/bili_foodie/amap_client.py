@@ -174,6 +174,8 @@ class AmapClient:
             params["city"] = city
         try:
             data = self._get("/v3/geocode/geo", params)
+        except (AmapAuthError, AmapQuotaError):
+            raise
         except AmapError:
             return None
         geocodes = data.get("geocodes") or []

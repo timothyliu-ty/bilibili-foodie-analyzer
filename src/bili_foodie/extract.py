@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from bili_foodie.cache import StageCache, compute_cache_key
+from bili_foodie.cache import StageCache, cache_scope_id, compute_cache_key
 from bili_foodie.config import Settings
 from bili_foodie.models import (
     ExtractedStore,
@@ -92,10 +92,12 @@ def extract_stores(
     vision_batch_size: int = 12,
 ) -> tuple[ExtractionResult, UsageStats]:
     """Extract and deduplicate all visited restaurants/stores across metadata, audio, and keyframes."""
+    scope = cache_scope_id(meta.bvid, meta.page)
     cache_key = compute_cache_key(
         {
             "stage": "03_extracted",
             "bvid": meta.bvid,
+            "page": meta.page,
             "cid": meta.cid,
             "prompt_version": settings.prompt_version,
             "audio_model": settings.qwen_audio_model,
@@ -105,7 +107,7 @@ def extract_stores(
         }
     )
     if not force_refresh:
-        cached = cache.load(meta.bvid, "03_extracted", cache_key, ExtractionResult)
+        cached = cache.load(scope, "03_extracted", cache_key, ExtractionResult)
         if cached is not None:
             return cached, UsageStats()
 
@@ -274,5 +276,5 @@ def extract_stores(
         excluded_mentions=excluded,
         raw_mentions=raw_mentions,
     )
-    cache.save(meta.bvid, "03_extracted", cache_key, result)
+    cache.save(scope, "03_extracted", cache_key, result)
     return result, total_usage

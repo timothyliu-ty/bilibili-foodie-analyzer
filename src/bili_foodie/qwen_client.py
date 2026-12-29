@@ -28,21 +28,26 @@ def extract_json_payload(text: str) -> Any:
     except json.JSONDecodeError:
         pass
 
+    candidates: list[Any] = []
     for match in _FENCE_RE.finditer(cleaned):
         candidate = match.group(1).strip()
         try:
-            return json.loads(candidate)
+            candidates.append(json.loads(candidate))
         except json.JSONDecodeError:
             continue
 
-    # Balanced bracket scan for the outermost JSON object or array
-    for start_idx, ch in enumerate(cleaned):
+    # Balanced bracket scan for all top-level JSON objects or arrays
+    idx = 0
+    while idx < len(cleaned):
+        ch = cleaned[idx]
         if ch not in "{[":
+            idx += 1
             continue
         stack = [ch]
         in_str = False
         escape = False
-        for end_idx in range(start_idx + 1, len(cleaned)):
+        matched_end: int | None = None
+        for end_idx in range(idx + 1, len(cleaned)):
             c = cleaned[end_idx]
             if in_str:
                 if escape:
@@ -63,13 +68,26 @@ def extract_json_payload(text: str) -> Any:
                 if (top == "{" and c == "}") or (top == "[" and c == "]"):
                     stack.pop()
                     if not stack:
-                        snippet = cleaned[start_idx : end_idx + 1]
+                        snippet = cleaned[idx : end_idx + 1]
                         try:
-                            return json.loads(snippet)
+                            candidates.append(json.loads(snippet))
+                            matched_end = end_idx
                         except json.JSONDecodeError:
-                            break
+                            pass
+                        break
                 else:
                     break
+        idx = (matched_end + 1) if matched_end is not None else (idx + 1)
+
+    if candidates:
+        # Prefer JSON objects, then non-empty lists of objects, over primitive arrays like [1]
+        for obj in candidates:
+            if isinstance(obj, dict):
+                return obj
+        for obj in candidates:
+            if isinstance(obj, list) and any(isinstance(x, dict) for x in obj):
+                return obj
+        return candidates[0]
 
     raise ValueError(f"Could not extract valid JSON payload from text: {cleaned[:160]!r}")
 

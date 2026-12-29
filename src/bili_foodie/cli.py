@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from bili_foodie.amap_client import AmapClient, AmapError
-from bili_foodie.cache import StageCache
+from bili_foodie.cache import StageCache, cache_scope_id
 from bili_foodie.config import Settings
 from bili_foodie.enrich import BailianSearchDianpingEnricher, enrich_stores
 from bili_foodie.extract import extract_stores
@@ -96,12 +96,16 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
     total_usage = UsageStats()
 
     bvid: str | None = None
+    scope: str | None = None
+    requested_page = 1
     if start_idx > 0:
         ref = parse_bilibili_url(args.url)
         bvid = ref.bvid
+        requested_page = ref.page
         if not bvid:
             print("ERROR: --from-stage > ingest requires a BV ID or URL containing a BV ID.", file=sys.stderr)
             return 2
+        scope = cache_scope_id(bvid, requested_page)
 
     meta: VideoMeta | None = None
     video_path: Path | None = None
@@ -126,16 +130,21 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
                 download=need_download,
             )
             bvid = meta.bvid
+            scope = cache_scope_id(meta.bvid, meta.page)
             timings["ingest"] = time.monotonic() - t0
-            print(f"[1/6 Ingest] {meta.bvid} — {meta.title} ({meta.duration_sec}s)")
+            print(f"[1/6 Ingest] {meta.bvid} (p={meta.page}) — {meta.title} ({meta.duration_sec}s)")
         else:
-            assert bvid is not None
-            meta = cache.load_any_key(bvid, "01_meta", VideoMeta)
-            if meta is None:
-                print(f"ERROR: No cached 01_meta found for {bvid}. Run from --from-stage ingest first.", file=sys.stderr)
+            assert bvid is not None and scope is not None
+            meta = cache.load_any_key(scope, "01_meta", VideoMeta)
+            if meta is None or meta.page != requested_page:
+                print(
+                    f"ERROR: No cached 01_meta found for {bvid} (p={requested_page}). "
+                    "Run from --from-stage ingest first.",
+                    file=sys.stderr,
+                )
                 return 2
 
-        assert meta is not None and bvid is not None
+        assert meta is not None and bvid is not None and scope is not None
 
         # Stage 2: Media Prep
         if start_idx <= 1:
@@ -146,7 +155,7 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
             manifest = prepare_media(
                 meta=meta,
                 video_path=video_path,
-                work_dir=cache.video_dir(meta.bvid) / "media",
+                work_dir=cache.video_dir(scope) / "media",
                 cache=cache,
                 keep_video=args.keep_video,
                 force_refresh=args.force_refresh,
@@ -157,9 +166,9 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
                 f"{len(manifest.keyframes)} deduplicated keyframes"
             )
         elif start_idx == 2:
-            manifest = cache.load_any_key(meta.bvid, "02_media", MediaManifest)
+            manifest = cache.load_any_key(scope, "02_media", MediaManifest)
             if manifest is None:
-                print(f"ERROR: No cached 02_media found for {meta.bvid}.", file=sys.stderr)
+                print(f"ERROR: No cached 02_media found for {scope}.", file=sys.stderr)
                 return 2
 
         # Stage 3: Multimodal Extraction
@@ -182,9 +191,9 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
                 f"(primary city: {extraction.primary_city or 'unknown'})"
             )
         elif start_idx == 3:
-            extraction = cache.load_any_key(meta.bvid, "03_extracted", ExtractionResult)
+            extraction = cache.load_any_key(scope, "03_extracted", ExtractionResult)
             if extraction is None:
-                print(f"ERROR: No cached 03_extracted found for {meta.bvid}.", file=sys.stderr)
+                print(f"ERROR: No cached 03_extracted found for {scope}.", file=sys.stderr)
                 return 2
 
         # Stage 4: Enrichment
@@ -215,9 +224,9 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
                 f"({len(enrichment.unmapped_stores)} unmapped)"
             )
         else:
-            enrichment = cache.load_any_key(meta.bvid, "04_enriched", EnrichmentResult)
+            enrichment = cache.load_any_key(scope, "04_enriched", EnrichmentResult)
             if enrichment is None:
-                print(f"ERROR: No cached 04_enriched found for {meta.bvid}.", file=sys.stderr)
+                print(f"ERROR: No cached 04_enriched found for {scope}.", file=sys.stderr)
                 return 2
 
         # Stage 5: Multi-mode Routing Matrices
@@ -242,6 +251,7 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
                 transit_neighbors=args.transit_neighbors,
                 transit_time=args.transit_time,
                 force_refresh=args.force_refresh,
+                cache_id=scope,
             )
             total_usage = total_usage.add(UsageStats(amap_calls=routing.amap_calls_made))
             timings["route"] = time.monotonic() - t0
@@ -250,15 +260,15 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
             )
             print(f"[5/6 Route] Matrices ready ({mode_status})")
         else:
-            routing = cache.load_any_key(meta.bvid, "05_matrices", RoutingResult)
+            routing = cache.load_any_key(scope, "05_matrices", RoutingResult)
             if routing is None:
-                print(f"ERROR: No cached 05_matrices found for {meta.bvid}.", file=sys.stderr)
+                print(f"ERROR: No cached 05_matrices found for {scope}.", file=sys.stderr)
                 return 2
 
         # Stage 6: Interactive HTML Render
         assert enrichment is not None and routing is not None
         t0 = time.monotonic()
-        output_path = Path(args.output) if args.output else Path(f"{meta.bvid}_route.html")
+        output_path = Path(args.output) if args.output else Path(f"{scope}_route.html")
         render_report_html(
             meta=meta,
             enrichment=enrichment,

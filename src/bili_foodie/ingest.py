@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from bili_foodie.cache import StageCache, compute_cache_key
+from bili_foodie.cache import StageCache, cache_scope_id, compute_cache_key
 from bili_foodie.config import Settings
 from bili_foodie.models import SubtitleLine, VideoMeta
 
@@ -53,17 +53,28 @@ def parse_bilibili_url(url_or_id: str, client: httpx.Client | None = None) -> Pa
     if not text:
         raise BilibiliIngestError("Empty Bilibili URL or video ID.")
 
+    if re.match(r"^(?:www\.)?b23\.tv/", text, re.IGNORECASE):
+        text = "https://" + text
+
     parsed = urlparse(text)
     if parsed.scheme in ("http", "https") and parsed.netloc.lower().endswith("b23.tv"):
         own_client = client is None
         http = client or httpx.Client(timeout=15.0, headers={"User-Agent": DEFAULT_USER_AGENT})
         try:
-            resp = http.get(text, follow_redirects=False)
-            location = resp.headers.get("Location") or resp.headers.get("location")
-            if location:
-                text = location
-            elif resp.is_redirect:
-                raise BilibiliIngestError(f"Could not resolve b23.tv redirect for {url_or_id}")
+            cur_url = text
+            for _ in range(5):
+                resp = http.get(cur_url, follow_redirects=False)
+                location = resp.headers.get("Location") or resp.headers.get("location")
+                if not location:
+                    if resp.is_redirect:
+                        raise BilibiliIngestError(f"Could not resolve b23.tv redirect for {url_or_id}")
+                    break
+                cur_url = location
+                if _BVID_RE.search(cur_url) or _AVID_RE.search(cur_url):
+                    break
+                if not urlparse(cur_url).netloc.lower().endswith("b23.tv"):
+                    break
+            text = cur_url
         finally:
             if own_client:
                 http.close()
@@ -267,7 +278,7 @@ def ingest_video(
 
         meta: VideoMeta | None = None
         if not force_refresh and ref.bvid:
-            meta = cache.load(ref.bvid, "01_meta", cache_key, VideoMeta)
+            meta = cache.load(cache_scope_id(ref.bvid, ref.page), "01_meta", cache_key, VideoMeta)
 
         headers = _build_headers(settings)
         if meta is None:
@@ -310,12 +321,13 @@ def ingest_video(
                 subtitles=subtitles,
                 source_url=source_url,
             )
-            cache.save(meta.bvid, "01_meta", cache_key, meta)
+            cache.save(cache_scope_id(meta.bvid, meta.page), "01_meta", cache_key, meta)
 
         if not download:
             return meta, None
 
-        dest_path = cache.video_dir(meta.bvid) / f"{meta.bvid}_p{meta.page}.mp4"
+        scope = cache_scope_id(meta.bvid, meta.page)
+        dest_path = cache.video_dir(scope) / f"{scope}.mp4"
         if force_refresh or not dest_path.exists() or dest_path.stat().st_size == 0:
             downloaded = False
             if use_ytdlp:
@@ -329,7 +341,7 @@ def ingest_video(
                 )
                 if quality_note and quality_note != meta.quality_note:
                     meta = meta.model_copy(update={"quality_note": quality_note})
-                    cache.save(meta.bvid, "01_meta", cache_key, meta)
+                    cache.save(scope, "01_meta", cache_key, meta)
         return meta, dest_path
     finally:
         if own_client:

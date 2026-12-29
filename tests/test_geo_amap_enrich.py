@@ -267,3 +267,67 @@ def test_dianping_search_attribution_marks_unverified_without_citations(tmp_path
     assert "unverified" in store.field_sources["top_dishes"].source.lower()
     assert store.field_sources["address"].source == "高德"
     assert usage.llm_calls == 1
+
+
+def test_enrich_fails_fast_on_amap_auth_and_quota_without_caching(tmp_path: Path) -> None:
+    meta = VideoMeta(bvid="BV1failfast1", aid=1, cid=1, title="南京")
+    extraction = ExtractionResult(
+        bvid=meta.bvid,
+        primary_city="南京",
+        stores=[ExtractedStore(id="s1", name="李记清真馆", city="南京", first_seen_sec=10)],
+    )
+
+    class AuthFailAmap:
+        calls_made = 0
+
+        def place_text(self, keywords, city, types="050000|060000"):
+            raise AmapAuthError("10009 USERKEY_PLAT_NOMATCH Web服务", infocode="10009")
+
+        def geocode(self, address, city):
+            return None
+
+    cache = StageCache(tmp_path)
+    with pytest.raises(AmapAuthError):
+        enrich_stores(meta, extraction, AuthFailAmap(), [], cache, force_refresh=True)
+    assert not cache.stage_path(meta.bvid, "04_enriched").exists()
+
+    class QuotaFailAmap:
+        calls_made = 0
+
+        def place_text(self, keywords, city, types="050000|060000"):
+            raise AmapQuotaError("10003 DAILY_QUERY_OVER_LIMIT", infocode="10003")
+
+        def geocode(self, address, city):
+            return None
+
+    with pytest.raises(AmapQuotaError):
+        enrich_stores(meta, extraction, QuotaFailAmap(), [], cache, force_refresh=True)
+    assert not cache.stage_path(meta.bvid, "04_enriched").exists()
+
+
+def test_poi_similarity_rejects_generic_partial_match_ditan_niupai(tmp_path: Path) -> None:
+    meta = VideoMeta(bvid="BV1simtest01", aid=1, cid=1, title="南京")
+    extraction = ExtractionResult(
+        bvid=meta.bvid,
+        primary_city="南京",
+        stores=[
+            ExtractedStore(id="s1", name="地摊牛排", city="南京", first_seen_sec=10),
+            ExtractedStore(id="s2", name="茶馆", city="南京", first_seen_sec=20),
+        ],
+    )
+
+    class FakeAmap:
+        calls_made = 0
+
+        def place_text(self, keywords, city, types="050000|060000"):
+            self.calls_made += 1
+            if "牛排" in keywords:
+                return [{"id": "W1", "name": "王品牛排(新街口店)", "address": "中山路", "cityname": "南京市", "location": "118.78,32.04", "biz_ext": {}}]
+            return [{"id": "H1", "name": "喜茶(德基店)", "address": "中山路", "cityname": "南京市", "location": "118.78,32.04", "biz_ext": {}}]
+
+        def geocode(self, address, city):
+            return None
+
+    res, _ = enrich_stores(meta, extraction, FakeAmap(), [], StageCache(tmp_path), force_refresh=True)
+    assert len(res.mapped_stores) == 0
+    assert len(res.unmapped_stores) == 2

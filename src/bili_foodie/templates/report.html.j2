@@ -524,13 +524,20 @@
             " · " +
             pfx +
             fmtDuration(leg.edge.duration_sec);
-          line.bindTooltip(tip, { sticky: true });
+          line.bindTooltip(el("span", "", tip), { sticky: true });
           line.addTo(routesLayer);
         });
 
         if (fitBounds && boundsPts.length > 0) {
           map.fitBounds(L.latLngBounds(boundsPts).pad(0.15), { maxZoom: 15 });
         }
+      }
+
+      function formatFieldSource(fieldSources, fieldName) {
+        if (!fieldSources || !fieldSources[fieldName]) return "";
+        const meta = fieldSources[fieldName];
+        if (!meta.source) return "";
+        return meta.verified === false ? " (" + meta.source + ")" : " [" + meta.source + "]";
       }
 
       function renderSidebarList() {
@@ -579,19 +586,40 @@
           top.appendChild(titleWrap);
           card.appendChild(top);
 
+          const fs = store.field_sources || {};
+          const ratingSrc = fs.rating ? formatFieldSource(fs, "rating") : "";
+          const priceSrc = fs.avg_price ? formatFieldSource(fs, "avg_price") : "";
+          const hoursSrc = fs.open_hours ? formatFieldSource(fs, "open_hours") : "";
+          const dishesSrc = fs.top_dishes ? formatFieldSource(fs, "top_dishes") : "";
+
           const stats = el("div", "card-stats");
-          stats.appendChild(el("span", "stat-chip", "评分: " + (store.rating || "未知")));
-          stats.appendChild(el("span", "stat-chip", "人均: " + (store.avg_price || "未知")));
-          if (store.open_hours) stats.appendChild(el("span", "stat-chip", "营业: " + store.open_hours));
+          const ratingChip = el("span", "stat-chip", "评分: " + (store.rating ? store.rating + ratingSrc : "未知"));
+          if (store.field_sources && store.field_sources.rating) {
+            ratingChip.title = store.field_sources.rating.source || "";
+          }
+          stats.appendChild(ratingChip);
+
+          const priceChip = el("span", "stat-chip", "人均: " + (store.avg_price ? store.avg_price + priceSrc : "未知"));
+          if (store.field_sources && store.field_sources.avg_price) {
+            priceChip.title = store.field_sources.avg_price.source || "";
+          }
+          stats.appendChild(priceChip);
+
+          const hoursChip = el("span", "stat-chip", "营业: " + (store.open_hours ? store.open_hours + hoursSrc : "未知"));
+          if (store.field_sources && store.field_sources.open_hours) {
+            hoursChip.title = store.field_sources.open_hours.source || "";
+          }
+          stats.appendChild(hoursChip);
+
           if (store.branch_candidate_count > 1) {
             stats.appendChild(el("span", "pill warn", "多门店(" + store.branch_candidate_count + ") · " + store.branch_confidence));
           }
           card.appendChild(stats);
 
           if (store.top_dishes && store.top_dishes.length) {
-            const src = store.field_sources && store.field_sources.top_dishes;
-            const suffix = src && !src.verified ? " (网络搜索待核实)" : "";
-            card.appendChild(el("div", "dishes", "推荐菜: " + store.top_dishes.join("、") + suffix));
+            card.appendChild(el("div", "dishes", "推荐菜: " + store.top_dishes.join("、") + dishesSrc));
+          } else {
+            card.appendChild(el("div", "dishes", "推荐菜: 未知"));
           }
 
           const links = el("div", "card-links");

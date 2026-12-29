@@ -23,6 +23,11 @@ def _safe_segment(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "default"
 
 
+def cache_scope_id(bvid: str, page: int = 1) -> str:
+    """Return page-scoped cache directory identifier so ?p=1 and ?p=N never collide."""
+    return f"{bvid}_p{int(page)}" if int(page) > 1 else bvid
+
+
 class StageCache:
     """Stores versioned stage Pydantic snapshots and reusable pair-level lookups on disk."""
 

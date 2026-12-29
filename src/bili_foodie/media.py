@@ -10,7 +10,7 @@ from pathlib import Path
 import imagehash
 from PIL import Image
 
-from bili_foodie.cache import StageCache, compute_cache_key
+from bili_foodie.cache import StageCache, cache_scope_id, compute_cache_key
 from bili_foodie.models import AudioChunk, Keyframe, MediaManifest, VideoMeta
 
 _PTS_RE = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
@@ -227,10 +227,12 @@ def prepare_media(
     max_frames: int = 150,
 ) -> MediaManifest:
     """Extract audio chunks and deduplicated keyframes, caching the manifest and optionally deleting raw MP4."""
+    scope = cache_scope_id(meta.bvid, meta.page)
     cache_key = compute_cache_key(
         {
             "stage": "02_media",
             "bvid": meta.bvid,
+            "page": meta.page,
             "cid": meta.cid,
             "max_chunk_sec": max_chunk_sec,
             "max_chunk_bytes": max_chunk_bytes,
@@ -238,7 +240,7 @@ def prepare_media(
         }
     )
     if not force_refresh:
-        cached = cache.load(meta.bvid, "02_media", cache_key, MediaManifest)
+        cached = cache.load(scope, "02_media", cache_key, MediaManifest)
         if cached is not None:
             all_exist = all(Path(c.path).exists() for c in cached.audio_chunks) and all(
                 Path(f.path).exists() for f in cached.keyframes
@@ -270,5 +272,5 @@ def prepare_media(
         keyframes=keyframes,
         video_deleted=video_deleted,
     )
-    cache.save(meta.bvid, "02_media", cache_key, manifest)
+    cache.save(scope, "02_media", cache_key, manifest)
     return manifest

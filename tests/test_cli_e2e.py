@@ -200,3 +200,60 @@ def test_cli_analyze_end_to_end_mocked_and_from_stage_render(
     assert out_html2.exists()
     assert api_counter["llm"] == before_llm
     assert api_counter["amap"] == before_amap
+
+
+def test_cli_multipart_cache_isolation_and_from_stage_render(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "fake-ds")
+    monkeypatch.setenv("AMAP_API_KEY", "fake-amap")
+    monkeypatch.setenv("BILI_FOODIE_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.chdir(tmp_path)
+
+    from bili_foodie.cache import StageCache
+    from bili_foodie.models import EnrichedStore, EnrichmentResult, ModeMatrix, RoutingResult
+
+    cache = StageCache(tmp_path / "cache")
+    # Save page 1 and page 3 caches independently for the same BV ID
+    meta_p1 = VideoMeta(bvid="BV1multi0001", aid=1, cid=11, page=1, title="Part 1", source_url="https://www.bilibili.com/video/BV1multi0001")
+    meta_p3 = VideoMeta(bvid="BV1multi0001", aid=1, cid=33, page=3, title="Part 3", source_url="https://www.bilibili.com/video/BV1multi0001?p=3")
+
+    for meta_p, key_id in ((meta_p1, "BV1multi0001"), (meta_p3, "BV1multi0001_p3")):
+        cache.save(key_id, "01_meta", "k", meta_p)
+        enr = EnrichmentResult(
+            bvid=meta_p.bvid,
+            primary_city="南京",
+            mapped_stores=[
+                EnrichedStore(
+                    id="s1",
+                    extracted_name=f"Store {meta_p.title}",
+                    verified_name=f"Store {meta_p.title}",
+                    mapped=True,
+                    city="南京市",
+                    gcj_lng=118.78,
+                    gcj_lat=32.02,
+                    wgs_lng=118.775,
+                    wgs_lat=32.022,
+                    bilibili_url=f"https://www.bilibili.com/video/BV1multi0001?p={meta_p.page}&t=10",
+                )
+            ],
+            total_extracted=1,
+        )
+        cache.save(key_id, "04_enriched", "k", enr)
+        cache.save(
+            key_id,
+            "05_matrices",
+            "k",
+            RoutingResult(
+                bvid=meta_p.bvid,
+                store_ids=["s1"],
+                modes={"driving": ModeMatrix(mode="driving", available=True, edges=[])},
+            ),
+        )
+
+    out_p3 = tmp_path / "p3.html"
+    rc = main(["analyze", "https://www.bilibili.com/video/BV1multi0001?p=3", "--from-stage", "render", "--output", str(out_p3)])
+    assert rc == 0
+    html = out_p3.read_text(encoding="utf-8")
+    assert "Store Part 3" in html
+    assert "Store Part 1" not in html

@@ -152,3 +152,19 @@ def test_ingest_warns_when_unauth_quality_capped_at_480p(tmp_path: Path) -> None
     )
     assert video_path is not None and video_path.exists()
     assert meta.quality_note is not None and "480p" in meta.quality_note.lower()
+
+
+def test_parse_bilibili_url_bare_b23_and_multihop_redirect() -> None:
+    hops = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hops["n"] += 1
+        if hops["n"] == 1:
+            assert request.url.scheme == "https" and request.url.host == "b23.tv"
+            return httpx.Response(301, headers={"Location": "https://b23.tv/hop2"})
+        return httpx.Response(302, headers={"Location": "https://www.bilibili.com/video/BV1tkJU6qEvU?p=4"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ref = parse_bilibili_url("b23.tv/short1", client=client)
+    assert ref == ParsedBiliRef(bvid="BV1tkJU6qEvU", aid=None, page=4)
+    assert hops["n"] == 2

@@ -232,3 +232,16 @@ def test_routing_handles_zero_and_one_mapped_stores_and_transit_quota_degradatio
     assert res2.modes["walking"].available is True
     assert res2.modes["transit"].available is False
     assert "quota" in (res2.modes["transit"].unavailable_reason or "").lower()
+
+
+def test_routing_persists_05_matrices_for_zero_and_one_store(tmp_path: Path) -> None:
+    class NeverCalledAmap:
+        calls_made = 0
+
+    cache = StageCache(tmp_path)
+    for count in (0, 1):
+        bvid = f"BV1persist{count}"
+        stores = [_make_store(i, 118.78, 32.02) for i in range(count)]
+        enr = EnrichmentResult(bvid=bvid, primary_city="南京", mapped_stores=stores, total_extracted=count)
+        build_routing_matrices(bvid, enr, NeverCalledAmap(), cache, force_refresh=True)
+        assert cache.stage_path(bvid, "05_matrices").exists()

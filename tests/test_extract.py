@@ -176,3 +176,8 @@ def test_extract_stores_fuses_signals_excludes_unvisited_and_prioritizes_timesta
     assert liji.timestamp_source == "frame_pts"
     assert result.stores[1].city == "苏州"
     assert usage.llm_calls == 3
+
+
+def test_extract_json_payload_ignores_inline_citation_brackets() -> None:
+    prose = '根据大众点评[1]与美团[2]的信息，结果如下：{"rating": "4.7", "top_dishes": ["牛肉锅贴"]}'
+    assert extract_json_payload(prose) == {"rating": "4.7", "top_dishes": ["牛肉锅贴"]}

@@ -7,7 +7,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from bili_foodie.amap_client import AmapClient, AmapError, AmapQuotaError
-from bili_foodie.cache import StageCache, compute_cache_key
+from bili_foodie.cache import StageCache, cache_scope_id, compute_cache_key
 from bili_foodie.geo import haversine_m
 from bili_foodie.models import EnrichedStore, EnrichmentResult, MatrixEdge, ModeMatrix, RoutingResult
 from bili_foodie.tsp import solve_tsp
@@ -339,15 +339,29 @@ def build_routing_matrices(
     transit_time: str = "12:00",
     transit_date: str | None = None,
     force_refresh: bool = False,
+    cache_id: str | None = None,
 ) -> RoutingResult:
     """Build driving, walking, and public transit matrices for all mapped stores."""
     stores = enrichment.mapped_stores
     date_str = transit_date or next_weekday_cst_date()
     store_ids = [s.id for s in stores]
+    scope = cache_id or bvid
+
+    cache_key = compute_cache_key(
+        {
+            "stage": "05_matrices",
+            "scope": scope,
+            "bvid": bvid,
+            "coords": [(s.id, round(s.gcj_lng or 0.0, 5), round(s.gcj_lat or 0.0, 5)) for s in stores],
+            "transit_neighbors": transit_neighbors,
+            "transit_date": date_str,
+            "transit_time": transit_time,
+        }
+    )
 
     if len(stores) <= 1:
         empty_edge = [[MatrixEdge(duration_sec=0.0, distance_m=0.0)]] if len(stores) == 1 else []
-        return RoutingResult(
+        result = RoutingResult(
             bvid=bvid,
             store_ids=store_ids,
             transit_date=date_str,
@@ -359,19 +373,11 @@ def build_routing_matrices(
             },
             amap_calls_made=0,
         )
+        cache.save(scope, "05_matrices", cache_key, result)
+        return result
 
-    cache_key = compute_cache_key(
-        {
-            "stage": "05_matrices",
-            "bvid": bvid,
-            "coords": [(s.id, round(s.gcj_lng or 0.0, 5), round(s.gcj_lat or 0.0, 5)) for s in stores],
-            "transit_neighbors": transit_neighbors,
-            "transit_date": date_str,
-            "transit_time": transit_time,
-        }
-    )
     if not force_refresh:
-        cached = cache.load(bvid, "05_matrices", cache_key, RoutingResult)
+        cached = cache.load(scope, "05_matrices", cache_key, RoutingResult)
         if cached is not None:
             return cached
 
@@ -453,5 +459,5 @@ def build_routing_matrices(
         },
         amap_calls_made=max(0, calls_delta),
     )
-    cache.save(bvid, "05_matrices", cache_key, result)
+    cache.save(scope, "05_matrices", cache_key, result)
     return result
