@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ page_title }} — Foodie Vlog Route Map</title>
+  <style>{{ leaflet_css }}</style>
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --surface: #ffffff;
+      --border: #e5e7eb;
+      --text: #111827;
+      --muted: #6b7280;
+      --accent: #e11d48;
+      --accent-soft: #fff1f2;
+      --blue: #2563eb;
+      --amber: #d97706;
+      --green: #059669;
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+    .app { display: grid; grid-template-columns: 400px 1fr; height: 100vh; overflow: hidden; }
+    .sidebar { display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--border); height: 100%; overflow: hidden; }
+    .header { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+    .header h1 { margin: 0 0 6px; font-size: 16px; line-height: 1.35; }
+    .meta-row { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .meta-row a { color: var(--blue); text-decoration: none; }
+    .counts-bar { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #f3f4f6; color: #374151; font-weight: 500; }
+    .pill.accent { background: var(--accent-soft); color: var(--accent); }
+    .pill.warn { background: #fef3c7; color: #92400e; }
+    .controls { padding: 10px 16px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; background: #fcfcfd; }
+    .mode-group { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .mode-btn { padding: 7px 6px; border: 1px solid var(--border); background: #fff; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; color: #374151; }
+    .mode-btn.active { background: var(--text); color: #fff; border-color: var(--text); }
+    .mode-btn:disabled { opacity: 0.45; cursor: not-allowed; background: #f3f4f6; }
+    .action-row { display: flex; gap: 6px; align-items: center; }
+    .btn { padding: 6px 10px; border: 1px solid var(--border); background: #fff; border-radius: 7px; font-size: 12px; cursor: pointer; color: var(--text); font-weight: 500; }
+    .btn:hover { background: #f9fafb; }
+    .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); flex: 1; font-weight: 600; }
+    .btn.primary:hover { background: #be123c; }
+    .start-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+    .start-row select { flex: 1; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; background: #fff; }
+    .store-list { flex: 1; overflow-y: auto; padding: 10px 12px 24px; display: flex; flex-direction: column; gap: 8px; }
+    .card { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: #fff; box-shadow: var(--shadow); transition: border-color 0.15s; }
+    .card.unchecked { opacity: 0.58; background: #fafafa; }
+    .card.active-card { border-color: var(--accent); }
+    .card-top { display: flex; align-items: flex-start; gap: 8px; }
+    .order-badge { min-width: 22px; height: 22px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .order-badge.muted { background: #9ca3af; }
+    .card-title-wrap { flex: 1; min-width: 0; cursor: pointer; }
+    .card-title { font-size: 14px; font-weight: 600; margin: 0; word-break: break-word; }
+    .card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; word-break: break-word; }
+    .card-stats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 12px; }
+    .stat-chip { background: #f3f4f6; padding: 2px 7px; border-radius: 6px; }
+    .dishes { margin-top: 6px; font-size: 12px; color: #374151; }
+    .card-links { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; }
+    .card-links a { color: var(--blue); text-decoration: none; font-weight: 500; }
+    .card-links a:hover { text-decoration: underline; }
+    .unmapped-section { margin-top: 10px; border-top: 1px dashed var(--border); padding-top: 10px; }
+    .unmapped-section summary { font-size: 13px; font-weight: 600; color: #92400e; cursor: pointer; }
+    .map-pane { position: relative; display: flex; flex-direction: column; height: 100%; background: #eef2f6; }
+    #map { flex: 1; width: 100%; height: 100%; background: #eef2f6; }
+    .map-topbar { position: absolute; top: 12px; left: 56px; right: 12px; z-index: 600; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; pointer-events: none; }
+    .summary-card { pointer-events: auto; background: rgba(255, 255, 255, 0.96); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1); max-width: 520px; }
+    .summary-main { font-size: 14px; font-weight: 700; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .summary-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+    .tile-switcher { pointer-events: auto; background: rgba(255, 255, 255, 0.96); border: 1px solid var(--border); border-radius: 10px; padding: 4px; display: flex; gap: 4px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1); }
+    .tile-btn { border: none; background: transparent; padding: 5px 9px; border-radius: 7px; font-size: 12px; cursor: pointer; color: #374151; font-weight: 500; }
+    .tile-btn.active { background: var(--text); color: #fff; }
+    .offline-banner { display: none; position: absolute; top: 72px; left: 56px; z-index: 600; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+    .legs-drawer { position: absolute; bottom: 14px; left: 14px; right: 14px; z-index: 600; max-width: 560px; background: rgba(255, 255, 255, 0.96); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12); padding: 8px 12px; max-height: 210px; overflow-y: auto; }
+    .legs-drawer summary { font-size: 12px; font-weight: 600; cursor: pointer; color: var(--text); }
+    .leg-row { font-size: 12px; padding: 5px 0; border-bottom: 1px solid #f3f4f6; display: flex; justify-content: space-between; gap: 10px; }
+    .leg-row:last-child { border-bottom: none; }
+    .pin-icon { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; border: 2px solid #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3); font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+    .pin-icon.muted { background: #9ca3af; width: 20px; height: 20px; font-size: 10px; }
+    .pin-icon.approx { background: var(--amber); border-style: dashed; }
+    @media (max-width: 860px) {
+      .app { grid-template-columns: 1fr; grid-template-rows: 48vh 52vh; }
+      .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="header">
+        <h1 id="video-title"></h1>
+        <div class="meta-row" id="video-meta"></div>
+        <div class="counts-bar" id="counts-bar"></div>
+      </div>
+      <div class="controls">
+        <div class="mode-group" id="mode-group"></div>
+        <div class="start-row">
+          <label for="start-select">起点:</label>
+          <select id="start-select"></select>
+        </div>
+        <div class="action-row">
+          <button class="btn" id="btn-select-all" type="button">全选</button>
+          <button class="btn" id="btn-clear-all" type="button">清空</button>
+          <button class="btn primary" id="btn-regenerate" type="button">重新规划最优路线</button>
+        </div>
+      </div>
+      <div class="store-list" id="store-list"></div>
+    </aside>
+    <main class="map-pane">
+      <div class="map-topbar">
+        <div class="summary-card" id="route-summary"></div>
+        <div class="tile-switcher">
+          <button class="tile-btn active" id="tile-amap" type="button">高德地图 (GCJ-02)</button>
+          <button class="tile-btn" id="tile-carto" type="button">Carto (WGS-84)</button>
+        </div>
+      </div>
+      <div class="offline-banner" id="offline-banner">底图瓦片加载失败（可能离线或网络受限），已切换为纯画布路线视图。</div>
+      <div id="map"></div>
+      <details class="legs-drawer" id="legs-drawer">
+        <summary id="legs-summary">分路段详情</summary>
+        <div id="legs-list"></div>
+      </details>
+    </main>
+  </div>
+
+  <script>{{ leaflet_js }}</script>
+  <script>{{ tsp_js }}</script>
+  <script>
+    (function () {
+      "use strict";
+
+      const DATA = {{ payload_json }};
+      const mappedStores = DATA.mapped_stores || [];
+      const unmappedStores = DATA.unmapped_stores || [];
+      const routing = DATA.routing || { modes: {}, default_mode: "driving" };
+
+      const state = {
+        mode: routing.default_mode || "driving",
+        tileLayer: "amap",
+        selectedIds: new Set(mappedStores.map((s) => s.id)),
+        startStoreId: "",
+        currentOrder: [],
+        currentLegs: [],
+        totalDurationSec: 0,
+        totalDistanceM: 0,
+        hasEstimated: false,
+        tileErrors: 0,
+      };
+
+      const storeIndexById = new Map();
+      mappedStores.forEach((s, idx) => storeIndexById.set(s.id, idx));
+
+      function clearEl(el) {
+        while (el.firstChild) el.removeChild(el.firstChild);
+      }
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      function safeLink(href, label) {
+        const a = document.createElement("a");
+        if (typeof href === "string" && href.startsWith("https://")) {
+          a.href = href;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+        }
+        a.textContent = label;
+        return a;
+      }
+
+      function fmtDuration(sec) {
+        if (!Number.isFinite(sec) || sec <= 0) return "0 分钟";
+        const mins = Math.round(sec / 60);
+        if (mins < 60) return mins + " 分钟";
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        return h + " 小时 " + (m > 0 ? m + " 分钟" : "");
+      }
+
+      function fmtDistance(meters) {
+        if (!Number.isFinite(meters) || meters <= 0) return "0 m";
+        if (meters < 1000) return Math.round(meters) + " m";
+        return (meters / 1000).toFixed(1) + " km";
+      }
+
+      function fmtTimestamp(sec) {
+        const s = Math.max(0, Math.floor(sec || 0));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0");
+      }
+
+      // Compute subtle circular spiderfy offsets for co-located stalls sharing identical coordinates
+      const spiderOffsets = new Map();
+      (function computeSpiderfy() {
+        const groups = new Map();
+        mappedStores.forEach((s) => {
+          const key = Number(s.gcj_lng).toFixed(5) + "," + Number(s.gcj_lat).toFixed(5);
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(s.id);
+        });
+        groups.forEach((ids) => {
+          if (ids.length <= 1) return;
+          const radius = 0.00018;
+          ids.forEach((id, k) => {
+            const angle = (2 * Math.PI * k) / ids.length;
+            spiderOffsets.set(id, [radius * Math.cos(angle), radius * Math.sin(angle)]);
+          });
+        });
+      })();
+
+      function storeLatLng(store) {
+        const off = spiderOffsets.get(store.id) || [0, 0];
+        if (state.tileLayer === "amap") {
+          return [Number(store.gcj_lat) + off[1], Number(store.gcj_lng) + off[0]];
+        }
+        return [Number(store.wgs_lat) + off[1], Number(store.wgs_lng) + off[0]];
+      }
+
+      function approxLatLng(store) {
+        if (store.approx_gcj_lat == null || store.approx_gcj_lng == null) return null;
+        if (state.tileLayer === "amap") {
+          return [Number(store.approx_gcj_lat), Number(store.approx_gcj_lng)];
+        }
+        return [Number(store.approx_wgs_lat), Number(store.approx_wgs_lng)];
+      }
+
+      // Initialize Leaflet map
+      const map = L.map("map", { zoomControl: true }).setView([32.0603, 118.7969], 12);
+      const amapLayer = L.tileLayer(
+        "https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
+        { subdomains: ["1", "2", "3", "4"], maxZoom: 18, attribution: "Amap (GCJ-02)" }
+      );
+      const cartoLayer = L.tileLayer(
+        "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
+        { subdomains: "abcd", maxZoom: 19, attribution: "CARTO / OpenStreetMap (WGS-84)" }
+      );
+
+      function handleTileError() {
+        state.tileErrors += 1;
+        if (state.tileErrors >= 4) {
+          document.getElementById("offline-banner").style.display = "block";
+        }
+      }
+      amapLayer.on("tileerror", handleTileError);
+      cartoLayer.on("tileerror", handleTileError);
+      amapLayer.addTo(map);
+
+      const markersLayer = L.layerGroup().addTo(map);
+      const routesLayer = L.layerGroup().addTo(map);
+      const markerById = new Map();
+
+      function renderHeader() {
+        document.getElementById("video-title").textContent = DATA.video.title || DATA.video.bvid;
+        const metaEl = document.getElementById("video-meta");
+        clearEl(metaEl);
+        if (DATA.video.owner) metaEl.appendChild(el("span", "", "UP: " + DATA.video.owner));
+        if (DATA.primary_city) metaEl.appendChild(el("span", "", "城市: " + DATA.primary_city));
+        if (DATA.video.source_url) metaEl.appendChild(safeLink(DATA.video.source_url, "查看原视频"));
+        if (DATA.video.quality_note) metaEl.appendChild(el("span", "pill warn", DATA.video.quality_note));
+
+        const countsEl = document.getElementById("counts-bar");
+        clearEl(countsEl);
+        countsEl.appendChild(el("span", "pill", "共提取 " + DATA.total_extracted + " 家"));
+        countsEl.appendChild(el("span", "pill", "已定位 " + mappedStores.length + " 家"));
+        if (unmappedStores.length > 0) {
+          countsEl.appendChild(el("span", "pill warn", "待核实 " + unmappedStores.length + " 家"));
+        }
+        countsEl.appendChild(el("span", "pill accent", "已选 " + state.selectedIds.size + " 家"));
+      }
+
+      function renderModeButtons() {
+        const group = document.getElementById("mode-group");
+        clearEl(group);
+        const defs = [
+          { key: "transit", label: "公共交通" },
+          { key: "driving", label: "驾车/打车" },
+          { key: "walking", label: "步行" },
+        ];
+        defs.forEach((d) => {
+          const m = routing.modes[d.key];
+          const btn = el("button", "mode-btn" + (state.mode === d.key ? " active" : ""), d.label);
+          btn.type = "button";
+          if (!m || !m.available) {
+            btn.disabled = true;
+            btn.title = (m && m.unavailable_reason) || "该模式数据不可用";
+          } else {
+            btn.addEventListener("click", () => {
+              state.mode = d.key;
+              recomputeAndRender();
+            });
+          }
+          group.appendChild(btn);
+        });
+      }
+
+      function renderStartSelect() {
+        const sel = document.getElementById("start-select");
+        clearEl(sel);
+        const autoOpt = el("option", "", "自动选择最优起点");
+        autoOpt.value = "";
+        sel.appendChild(autoOpt);
+        mappedStores.forEach((s) => {
+          if (!state.selectedIds.has(s.id)) return;
+          const opt = el("option", "", s.verified_name || s.extracted_name);
+          opt.value = s.id;
+          if (state.startStoreId === s.id) opt.selected = true;
+          sel.appendChild(opt);
+        });
+        if (!state.selectedIds.has(state.startStoreId)) {
+          state.startStoreId = "";
+          sel.value = "";
+        }
+      }
+
+      function computeRoute() {
+        const selected = mappedStores.filter((s) => state.selectedIds.has(s.id));
+        if (selected.length === 0) {
+          state.currentOrder = [];
+          state.currentLegs = [];
+          state.totalDurationSec = 0;
+          state.totalDistanceM = 0;
+          state.hasEstimated = false;
+          return;
+        }
+        if (selected.length === 1) {
+          state.currentOrder = [selected[0].id];
+          state.currentLegs = [];
+          state.totalDurationSec = 0;
+          state.totalDistanceM = 0;
+          state.hasEstimated = false;
+          return;
+        }
+
+        const modeObj = routing.modes[state.mode];
+        const edges = modeObj && modeObj.available ? modeObj.edges : null;
+        const m = selected.length;
+        const subDur = Array.from({ length: m }, () => new Array(m).fill(0));
+        const subDist = Array.from({ length: m }, () => new Array(m).fill(0));
+        const subMeta = Array.from({ length: m }, () => new Array(m).fill(null));
+
+        for (let i = 0; i < m; i++) {
+          const gi = storeIndexById.get(selected[i].id);
+          for (let j = 0; j < m; j++) {
+            if (i === j) continue;
+            const gj = storeIndexById.get(selected[j].id);
+            const e = edges && edges[gi] && edges[gi][gj] ? edges[gi][gj] : { duration_sec: 0, distance_m: 0, estimated: true };
+            subDur[i][j] = Number(e.duration_sec || 0);
+            subDist[i][j] = Number(e.distance_m || 0);
+            subMeta[i][j] = e;
+          }
+        }
+
+        let startLocal = null;
+        if (state.startStoreId) {
+          const idx = selected.findIndex((s) => s.id === state.startStoreId);
+          if (idx >= 0) startLocal = idx;
+        }
+
+        const sol = window.BiliTsp.solveTsp(subDur, subDist, startLocal, 13);
+        state.currentOrder = sol.order.map((localIdx) => selected[localIdx].id);
+        state.totalDurationSec = sol.totalDurationSec;
+        state.totalDistanceM = sol.totalDistanceM;
+        state.currentLegs = [];
+        state.hasEstimated = false;
+
+        for (let k = 0; k < sol.order.length - 1; k++) {
+          const a = sol.order[k];
+          const b = sol.order[k + 1];
+          const edge = subMeta[a][b] || { duration_sec: 0, distance_m: 0, estimated: true };
+          if (edge.estimated) state.hasEstimated = true;
+          state.currentLegs.push({
+            from: selected[a],
+            to: selected[b],
+            edge,
+          });
+        }
+      }
+
+      function renderSummaryAndLegs() {
+        const card = document.getElementById("route-summary");
+        clearEl(card);
+        const modeLabel = { transit: "公共交通", driving: "驾车/打车", walking: "步行" }[state.mode] || state.mode;
+        const main = el("div", "summary-main");
+        const prefix = state.hasEstimated ? "≈ " : "";
+        main.appendChild(
+          el(
+            "span",
+            "",
+            state.currentOrder.length +
+              " 站 · " +
+              prefix +
+              fmtDistance(state.totalDistanceM) +
+              " · " +
+              prefix +
+              fmtDuration(state.totalDurationSec)
+          )
+        );
+        main.appendChild(el("span", "pill", modeLabel));
+        if (state.hasEstimated) {
+          main.appendChild(el("span", "pill warn", "含估算路段"));
+        }
+        card.appendChild(main);
+
+        const sub = el("div", "summary-sub");
+        if (state.mode === "transit" && routing.transit_date) {
+          sub.textContent = "公交基准时间: " + routing.transit_date + " " + routing.transit_time + " (CST)";
+        } else {
+          sub.textContent = "勾选或取消左侧店铺，点击「重新规划最优路线」即可即时重算。";
+        }
+        card.appendChild(sub);
+
+        const legsSummary = document.getElementById("legs-summary");
+        const legsList = document.getElementById("legs-list");
+        legsSummary.textContent = "分路段详情 (" + state.currentLegs.length + " 段)";
+        clearEl(legsList);
+        if (state.currentLegs.length === 0) {
+          legsList.appendChild(el("div", "leg-row", "至少选择 2 家已定位店铺以生成路线。"));
+          return;
+        }
+        state.currentLegs.forEach((leg, idx) => {
+          const row = el("div", "leg-row");
+          const left = el(
+            "span",
+            "",
+            idx + 1 + ". " + (leg.from.verified_name || leg.from.extracted_name) + " → " + (leg.to.verified_name || leg.to.extracted_name)
+          );
+          const pfx = leg.edge.estimated ? "≈ " : "";
+          const detailText =
+            (leg.edge.transit_hint ? leg.edge.transit_hint + " · " : "") +
+            pfx +
+            fmtDistance(leg.edge.distance_m) +
+            " / " +
+            pfx +
+            fmtDuration(leg.edge.duration_sec);
+          row.appendChild(left);
+          row.appendChild(el("span", "", detailText));
+          legsList.appendChild(row);
+        });
+      }
+
+      function buildPopupDom(store, orderNum) {
+        const box = el("div");
+        const title = el("strong", "", (orderNum ? "#" + orderNum + " " : "") + (store.verified_name || store.extracted_name));
+        box.appendChild(title);
+        if (store.address) box.appendChild(el("div", "", store.address));
+        const infoParts = [];
+        if (store.rating) infoParts.push("评分 " + store.rating);
+        if (store.avg_price) infoParts.push("人均 " + store.avg_price);
+        if (store.open_hours) infoParts.push(store.open_hours);
+        if (infoParts.length) box.appendChild(el("div", "", infoParts.join(" · ")));
+        if (store.top_dishes && store.top_dishes.length) {
+          box.appendChild(el("div", "", "推荐菜: " + store.top_dishes.join("、")));
+        }
+        const links = el("div", "card-links");
+        if (store.bilibili_url) links.appendChild(safeLink(store.bilibili_url, "视频 " + fmtTimestamp(store.first_seen_sec)));
+        if (store.amap_url) links.appendChild(safeLink(store.amap_url, "高德导航"));
+        if (store.dianping_url) links.appendChild(safeLink(store.dianping_url, "大众点评"));
+        box.appendChild(links);
+        return box;
+      }
+
+      function makePinIcon(label, cls) {
+        const div = document.createElement("div");
+        div.className = "pin-icon" + (cls ? " " + cls : "");
+        div.textContent = String(label);
+        return L.divIcon({
+          html: div,
+          className: "",
+          iconSize: cls === "muted" ? [20, 20] : [26, 26],
+          iconAnchor: cls === "muted" ? [10, 10] : [13, 13],
+        });
+      }
+
+      function renderMap(fitBounds) {
+        markersLayer.clearLayers();
+        routesLayer.clearLayers();
+        markerById.clear();
+
+        const orderPos = new Map();
+        state.currentOrder.forEach((id, i) => orderPos.set(id, i + 1));
+
+        const boundsPts = [];
+        mappedStores.forEach((store) => {
+          const latlng = storeLatLng(store);
+          boundsPts.push(latlng);
+          const pos = orderPos.get(store.id);
+          const icon = pos ? makePinIcon(pos, "") : makePinIcon("·", "muted");
+          const marker = L.marker(latlng, { icon, zIndexOffset: pos ? 500 : 100 });
+          marker.bindPopup(buildPopupDom(store, pos));
+          marker.addTo(markersLayer);
+          markerById.set(store.id, marker);
+        });
+
+        // Approximate non-routable pins for unmapped stores with street clues
+        unmappedStores.forEach((store) => {
+          const ll = approxLatLng(store);
+          if (!ll) return;
+          boundsPts.push(ll);
+          const marker = L.marker(ll, { icon: makePinIcon("?", "approx"), zIndexOffset: 50 });
+          marker.bindPopup(buildPopupDom(store, null));
+          marker.addTo(markersLayer);
+        });
+
+        // Draw route connector lines (dashed for estimated legs, solid for exact legs)
+        state.currentLegs.forEach((leg) => {
+          const pts = [storeLatLng(leg.from), storeLatLng(leg.to)];
+          const isEst = Boolean(leg.edge.estimated);
+          const line = L.polyline(pts, {
+            color: isEst ? "#d97706" : "#e11d48",
+            weight: 4,
+            opacity: 0.85,
+            dashArray: isEst ? "8 8" : null,
+          });
+          const pfx = isEst ? "≈ " : "";
+          const tip =
+            (leg.edge.transit_hint ? leg.edge.transit_hint + " | " : "") +
+            pfx +
+            fmtDistance(leg.edge.distance_m) +
+            " · " +
+            pfx +
+            fmtDuration(leg.edge.duration_sec);
+          line.bindTooltip(tip, { sticky: true });
+          line.addTo(routesLayer);
+        });
+
+        if (fitBounds && boundsPts.length > 0) {
+          map.fitBounds(L.latLngBounds(boundsPts).pad(0.15), { maxZoom: 15 });
+        }
+      }
+
+      function renderSidebarList() {
+        const container = document.getElementById("store-list");
+        clearEl(container);
+
+        const orderPos = new Map();
+        state.currentOrder.forEach((id, i) => orderPos.set(id, i + 1));
+
+        // Sort selected stores by route order, then unchecked stores
+        const sortedStores = mappedStores.slice().sort((a, b) => {
+          const pa = orderPos.get(a.id) || 9999;
+          const pb = orderPos.get(b.id) || 9999;
+          return pa - pb;
+        });
+
+        sortedStores.forEach((store) => {
+          const checked = state.selectedIds.has(store.id);
+          const pos = orderPos.get(store.id);
+          const card = el("div", "card" + (checked ? "" : " unchecked"));
+
+          const top = el("div", "card-top");
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = checked;
+          cb.addEventListener("change", () => {
+            if (cb.checked) state.selectedIds.add(store.id);
+            else state.selectedIds.delete(store.id);
+            renderHeader();
+            renderStartSelect();
+            card.classList.toggle("unchecked", !cb.checked);
+          });
+          top.appendChild(cb);
+          top.appendChild(el("span", "order-badge" + (pos ? "" : " muted"), pos ? pos : "—"));
+
+          const titleWrap = el("div", "card-title-wrap");
+          titleWrap.appendChild(el("div", "card-title", store.verified_name || store.extracted_name));
+          titleWrap.appendChild(el("div", "card-sub", (store.district ? store.district + " · " : "") + (store.address || "地址未知")));
+          titleWrap.addEventListener("click", () => {
+            const marker = markerById.get(store.id);
+            if (marker) {
+              map.panTo(marker.getLatLng());
+              marker.openPopup();
+            }
+          });
+          top.appendChild(titleWrap);
+          card.appendChild(top);
+
+          const stats = el("div", "card-stats");
+          stats.appendChild(el("span", "stat-chip", "评分: " + (store.rating || "未知")));
+          stats.appendChild(el("span", "stat-chip", "人均: " + (store.avg_price || "未知")));
+          if (store.open_hours) stats.appendChild(el("span", "stat-chip", "营业: " + store.open_hours));
+          if (store.branch_candidate_count > 1) {
+            stats.appendChild(el("span", "pill warn", "多门店(" + store.branch_candidate_count + ") · " + store.branch_confidence));
+          }
+          card.appendChild(stats);
+
+          if (store.top_dishes && store.top_dishes.length) {
+            const src = store.field_sources && store.field_sources.top_dishes;
+            const suffix = src && !src.verified ? " (网络搜索待核实)" : "";
+            card.appendChild(el("div", "dishes", "推荐菜: " + store.top_dishes.join("、") + suffix));
+          }
+
+          const links = el("div", "card-links");
+          if (store.bilibili_url) links.appendChild(safeLink(store.bilibili_url, "▶ " + fmtTimestamp(store.first_seen_sec)));
+          if (store.amap_url) links.appendChild(safeLink(store.amap_url, "高德地图"));
+          if (store.dianping_url) links.appendChild(safeLink(store.dianping_url, "大众点评"));
+          card.appendChild(links);
+
+          container.appendChild(card);
+        });
+
+        if (unmappedStores.length > 0) {
+          const details = el("details", "unmapped-section");
+          details.open = mappedStores.length === 0;
+          details.appendChild(el("summary", "", "未精确定位 / 需人工核实 (" + unmappedStores.length + " 家)"));
+          unmappedStores.forEach((store) => {
+            const card = el("div", "card unchecked");
+            card.style.marginTop = "8px";
+            card.appendChild(el("div", "card-title", store.extracted_name));
+            if (store.address) card.appendChild(el("div", "card-sub", "视频线索: " + store.address));
+            if (store.top_candidates && store.top_candidates.length) {
+              const candNames = store.top_candidates.map((c) => c.name + (c.address ? " (" + c.address + ")" : "")).join("；");
+              card.appendChild(el("div", "card-sub", "候选: " + candNames));
+            }
+            const links = el("div", "card-links");
+            if (store.bilibili_url) links.appendChild(safeLink(store.bilibili_url, "▶ " + fmtTimestamp(store.first_seen_sec)));
+            if (store.amap_url) links.appendChild(safeLink(store.amap_url, "搜高德"));
+            if (store.dianping_url) links.appendChild(safeLink(store.dianping_url, "搜大众点评"));
+            card.appendChild(links);
+            details.appendChild(card);
+          });
+          container.appendChild(details);
+        }
+      }
+
+      function recomputeAndRender(fitBounds) {
+        renderHeader();
+        renderModeButtons();
+        renderStartSelect();
+        computeRoute();
+        renderSummaryAndLegs();
+        renderSidebarList();
+        renderMap(Boolean(fitBounds));
+      }
+
+      document.getElementById("btn-select-all").addEventListener("click", () => {
+        mappedStores.forEach((s) => state.selectedIds.add(s.id));
+        recomputeAndRender(false);
+      });
+      document.getElementById("btn-clear-all").addEventListener("click", () => {
+        state.selectedIds.clear();
+        recomputeAndRender(false);
+      });
+      document.getElementById("btn-regenerate").addEventListener("click", () => {
+        recomputeAndRender(false);
+      });
+      document.getElementById("start-select").addEventListener("change", (ev) => {
+        state.startStoreId = ev.target.value;
+        recomputeAndRender(false);
+      });
+
+      document.getElementById("tile-amap").addEventListener("click", () => {
+        if (state.tileLayer === "amap") return;
+        state.tileLayer = "amap";
+        map.removeLayer(cartoLayer);
+        amapLayer.addTo(map);
+        document.getElementById("tile-amap").classList.add("active");
+        document.getElementById("tile-carto").classList.remove("active");
+        renderMap(false);
+      });
+      document.getElementById("tile-carto").addEventListener("click", () => {
+        if (state.tileLayer === "carto") return;
+        state.tileLayer = "carto";
+        map.removeLayer(amapLayer);
+        cartoLayer.addTo(map);
+        document.getElementById("tile-carto").classList.add("active");
+        document.getElementById("tile-amap").classList.remove("active");
+        renderMap(false);
+      });
+
+      recomputeAndRender(true);
+    })();
+  </script>
+</body>
+</html>
