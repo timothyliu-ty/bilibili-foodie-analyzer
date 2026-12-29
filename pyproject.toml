@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bilibili-foodie-analyzer"
+version = "0.1.0"
+description = "Analyze Bilibili foodie vlogs into verified restaurants, Dianping-style details, and an interactive optimal route map."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7",
+    "httpx>=0.27",
+    "openai>=1.50",
+    "yt-dlp",
+    "Pillow>=10.0",
+    "imagehash>=4.3",
+    "Jinja2>=3.1",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+bili-foodie = "bili_foodie.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bili_foodie = ["assets/*", "templates/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
