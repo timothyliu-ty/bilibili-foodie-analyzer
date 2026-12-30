@@ -91,3 +91,27 @@ def test_merge_video_results_deduplicates_by_poi_id_and_merges_video_refs_and_di
     lmj = next(s for s in combined_enr.mapped_stores if s.poi_id == "POI_LMJ")
     assert len(lmj.video_refs) == 2
     assert "南京20家" in combined_meta.title and "南京9家" in combined_meta.title
+
+
+def test_merge_prefers_higher_branch_confidence_for_same_city_chain() -> None:
+    m1 = VideoMeta(bvid="BV1tkJU6qEvU", aid=1, cid=1, title="V1", owner_name="汤氏熊")
+    m2 = VideoMeta(bvid="BV1giJU6rEQQ", aid=2, cid=2, title="V2", owner_name="汤氏熊")
+
+    s_guess = _mapped("s1", "雪花龙吊龙牛肉面(三山街分店)", "POI_SUB", 118.781, 32.021, m1.bvid, 823).model_copy(
+        update={"extracted_name": "吊龙牛肉面", "branch_confidence": "medium"}
+    )
+    s_exact = _mapped("s1", "雪花龙吊龙牛肉面(五福街总店)", "POI_MAIN", 118.778, 32.015, m2.bvid, 321).model_copy(
+        update={"extracted_name": "雪花龙吊龙牛肉面", "branch_confidence": "high"}
+    )
+
+    _, combined = merge_video_results(
+        [
+            (m1, EnrichmentResult(bvid=m1.bvid, primary_city="南京", mapped_stores=[s_guess], total_extracted=1)),
+            (m2, EnrichmentResult(bvid=m2.bvid, primary_city="南京", mapped_stores=[s_exact], total_extracted=1)),
+        ]
+    )
+    assert len(combined.mapped_stores) == 1
+    winner = combined.mapped_stores[0]
+    assert winner.poi_id == "POI_MAIN"
+    assert winner.branch_confidence == "high"
+    assert len(winner.video_refs) == 2

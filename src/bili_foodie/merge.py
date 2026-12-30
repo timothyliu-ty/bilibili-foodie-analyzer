@@ -41,47 +41,62 @@ def _merge_video_refs(a: list[VideoClipRef], b: list[VideoClipRef]) -> list[Vide
     return [by_bvid[k] for k in order]
 
 
+def _same_city(a: str | None, b: str | None) -> bool:
+    if not a or not b:
+        return True
+    return a.replace("市", "").strip() == b.replace("市", "").strip()
+
+
 def _is_same_mapped_store(a: EnrichedStore, b: EnrichedStore) -> bool:
     if a.poi_id and b.poi_id and a.poi_id == b.poi_id:
         return True
+    name_a = a.verified_name or a.extracted_name
+    name_b = b.verified_name or b.extracted_name
     if a.wgs_lng is not None and a.wgs_lat is not None and b.wgs_lng is not None and b.wgs_lat is not None:
         dist = haversine_m(a.wgs_lng, a.wgs_lat, b.wgs_lng, b.wgs_lat)
         if dist <= 150.0:
-            name_a = a.verified_name or a.extracted_name
-            name_b = b.verified_name or b.extracted_name
             if _name_similarity(name_a, name_b) >= 0.65 or _name_similarity(a.extracted_name, b.extracted_name) >= 0.65:
                 return True
+    # Collapse same-brand chain duplicates in the same city unless BOTH are explicitly high-confidence different branches
+    if _same_city(a.city, b.city) and not (a.branch_confidence == "high" and b.branch_confidence == "high"):
+        brand_sim = max(_name_similarity(name_a, name_b), _name_similarity(a.extracted_name, b.extracted_name))
+        if brand_sim >= 0.85 or _normalize_store_name(name_a) == _normalize_store_name(name_b):
+            return True
     return False
 
 
 def _merge_two_stores(primary: EnrichedStore, incoming: EnrichedStore) -> EnrichedStore:
-    merged_sources = dict(primary.field_sources)
-    rating = primary.rating
-    avg_price = primary.avg_price
-    open_hours = primary.open_hours
-    top_dishes = _dedup_list([*primary.top_dishes, *incoming.top_dishes])[:5]
-
-    if not rating and incoming.rating:
-        rating = incoming.rating
-        if "rating" in incoming.field_sources:
-            merged_sources["rating"] = incoming.field_sources["rating"]
-    if not avg_price and incoming.avg_price:
-        avg_price = incoming.avg_price
-        if "avg_price" in incoming.field_sources:
-            merged_sources["avg_price"] = incoming.field_sources["avg_price"]
-    if not open_hours and incoming.open_hours:
-        open_hours = incoming.open_hours
-        if "open_hours" in incoming.field_sources:
-            merged_sources["open_hours"] = incoming.field_sources["open_hours"]
-    if "top_dishes" not in merged_sources and "top_dishes" in incoming.field_sources:
-        merged_sources["top_dishes"] = incoming.field_sources["top_dishes"]
-
     conf_rank = {"high": 3, "medium": 2, "low": 1}
-    best_conf = primary.branch_confidence
-    if conf_rank.get(incoming.branch_confidence, 0) > conf_rank.get(best_conf, 0):
-        best_conf = incoming.branch_confidence
+    merged_refs = _merge_video_refs(primary.video_refs, incoming.video_refs)
+    # Prefer the higher branch_confidence POI as the spatial/location base
+    base, other = (
+        (incoming, primary)
+        if (incoming.mapped and conf_rank.get(incoming.branch_confidence, 0) > conf_rank.get(primary.branch_confidence, 0))
+        else (primary, incoming)
+    )
 
-    return primary.model_copy(
+    merged_sources = dict(base.field_sources)
+    rating = base.rating
+    avg_price = base.avg_price
+    open_hours = base.open_hours
+    top_dishes = _dedup_list([*base.top_dishes, *other.top_dishes])[:5]
+
+    if not rating and other.rating:
+        rating = other.rating
+        if "rating" in other.field_sources:
+            merged_sources["rating"] = other.field_sources["rating"]
+    if not avg_price and other.avg_price:
+        avg_price = other.avg_price
+        if "avg_price" in other.field_sources:
+            merged_sources["avg_price"] = other.field_sources["avg_price"]
+    if not open_hours and other.open_hours:
+        open_hours = other.open_hours
+        if "open_hours" in other.field_sources:
+            merged_sources["open_hours"] = other.field_sources["open_hours"]
+    if "top_dishes" not in merged_sources and "top_dishes" in other.field_sources:
+        merged_sources["top_dishes"] = other.field_sources["top_dishes"]
+
+    return base.model_copy(
         update={
             "rating": rating,
             "avg_price": avg_price,
@@ -92,8 +107,7 @@ def _merge_two_stores(primary: EnrichedStore, incoming: EnrichedStore) -> Enrich
             ),
             "evidence_sources": sorted({*primary.evidence_sources, *incoming.evidence_sources}),
             "field_sources": merged_sources,
-            "branch_confidence": best_conf,
-            "video_refs": _merge_video_refs(primary.video_refs, incoming.video_refs),
+            "video_refs": merged_refs,
         }
     )
 
