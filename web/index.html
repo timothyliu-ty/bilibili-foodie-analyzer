@@ -71,6 +71,10 @@
           <input id="departure-time" type="time" value="08:30" />
         </label>
 
+        <button id="btn-amap-settings" class="btn btn-secondary btn-sm" type="button" title="Configure Amap place search">
+          ⚙ Amap Search
+        </button>
+
         <div class="user-chip">
           <span id="user-email-label" class="user-email"></span>
           <button id="btn-signout" class="btn btn-ghost btn-sm" type="button">Sign out</button>
@@ -262,6 +266,28 @@
               <div class="modal-actions">
                 <button id="btn-pin-cancel" class="btn btn-ghost" type="button">Cancel</button>
                 <button class="btn btn-primary" type="submit">Add &amp; Replan</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- Amap Search Key Settings Modal -->
+        <div id="amap-modal" class="modal-backdrop hidden">
+          <div class="modal-card">
+            <h3>Amap Place Search (高德搜索)</h3>
+            <p class="auth-note" id="amap-modal-status">
+              Paste your Amap WebService (Web服务) key once for accurate Chinese addresses, hotels, and POI search. Stored server-side only for your account.
+            </p>
+            <form id="amap-modal-form" class="modal-form" style="margin-top: 10px;">
+              <label>
+                <span>Amap WebService Key (Web服务)</span>
+                <input id="amap-key-input" type="password" maxlength="128" placeholder="Paste your Amap Web服务 key..." autocomplete="off" />
+              </label>
+              <div id="amap-modal-error" class="error-text hidden"></div>
+              <div class="modal-actions">
+                <button id="btn-amap-remove" class="btn btn-ghost hidden" type="button">Remove Key</button>
+                <button id="btn-amap-cancel" class="btn btn-ghost" type="button">Close</button>
+                <button id="btn-amap-save" class="btn btn-primary" type="submit">Save &amp; Verify</button>
               </div>
             </form>
           </div>

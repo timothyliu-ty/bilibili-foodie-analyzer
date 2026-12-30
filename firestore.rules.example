@@ -114,6 +114,10 @@ service cloud.firestore {
         && resource.data.ownerId == request.auth.uid;
     }
 
+    match /ownerSecrets/{uid} {
+      allow read, write: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

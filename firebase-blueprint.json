@@ -89,6 +89,16 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "OwnerSecret": {
+      "title": "Owner Search Configuration",
+      "description": "Server-only per-owner search API configuration stored and read exclusively by backend Admin SDK.",
+      "type": "object",
+      "properties": {
+        "amapKey": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["amapKey", "updatedAt"]
     }
   },
   "firestore": {
@@ -107,6 +117,10 @@
     "/trips/{tripId}": {
       "schema": "Trip",
       "description": "Owner-saved single-day trip itineraries and computed business-hours plans."
+    },
+    "/ownerSecrets/{uid}": {
+      "schema": "OwnerSecret",
+      "description": "Server-only owner search configuration; all client read/write access is denied."
     }
   }
 }

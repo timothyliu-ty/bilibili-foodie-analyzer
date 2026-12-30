@@ -16,6 +16,7 @@ if (!ALLOWED_OWNER_EMAIL) {
   throw new Error('ALLOWED_OWNER_EMAIL environment variable is required (fail-closed).');
 }
 
+const ENV_AMAP_KEY = (process.env.AMAP_WEBSERVICE_KEY || '').trim();
 const GOOGLE_MAPS_API_KEY = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
 const NOMINATIM_CONTACT = (
   process.env.NOMINATIM_CONTACT || 'https://github.com/timothyliu-ty/bilibili-foodie-analyzer'
@@ -37,6 +38,9 @@ const adminAuth = getAuth(adminApp);
 const adminDb = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
 
 let catalogSeedPromise = null;
+
+// In-memory cache of the owner's server-only Amap key (never exposed to browser)
+const ownerAmapKeyCache = new Map();
 
 // Shared 10-min TTL LRU cache for place search results
 const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -65,13 +69,181 @@ function setCachedSearch(key, results) {
   searchCache.set(key, { ts: Date.now(), results });
 }
 
-function normalizeChinaGoogleCoords(lat, lng) {
-  // Google Maps returns GCJ-02 inside mainland China; convert to WGS-84 for unified storage & routing
+function normalizeChinaGcjCoords(lat, lng) {
   if (!outOfChina(lng, lat)) {
     const [wgsLng, wgsLat] = gcj02ToWgs84(lng, lat);
     return { lat: Number(wgsLat.toFixed(6)), lon: Number(wgsLng.toFixed(6)) };
   }
   return { lat: Number(lat.toFixed(6)), lon: Number(lng.toFixed(6)) };
+}
+
+async function getOwnerAmapKey(uid) {
+  if (ENV_AMAP_KEY) return ENV_AMAP_KEY;
+  if (ownerAmapKeyCache.has(uid)) {
+    return ownerAmapKeyCache.get(uid);
+  }
+  try {
+    const snap = await adminDb.collection('ownerSecrets').doc(uid).get();
+    const key = snap.exists ? String(snap.data()?.amapKey || '').trim() : '';
+    ownerAmapKeyCache.set(uid, key);
+    return key;
+  } catch (err) {
+    console.warn('Could not read ownerSecrets doc:', err?.message || err);
+    return '';
+  }
+}
+
+async function validateAmapWebServiceKey(key) {
+  const params = new URLSearchParams({
+    keywords: '南京',
+    city: '南京',
+    offset: '1',
+    key,
+  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const resp = await fetch(`https://restapi.amap.com/v3/place/text?${params.toString()}`, {
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      return { ok: false, error: `Amap returned HTTP ${resp.status}` };
+    }
+    const data = await resp.json();
+    if (data.status === '1') {
+      return { ok: true };
+    }
+    return { ok: false, error: data.info || data.infocode || 'Invalid Amap WebService key' };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to reach Amap API' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function queryAmapPlacesAndGeocode(query, amapKey) {
+  if (!amapKey) return [];
+  const cacheKey = `amap::${query.toLowerCase()}`;
+  const cached = getCachedSearch(cacheKey);
+  if (cached) return cached;
+
+  const results = [];
+  const seen = new Set();
+
+  // 1. Amap POI Text Search (best for hotels, shops, addresses, landmarks, attractions in Nanjing)
+  {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const params = new URLSearchParams({
+        keywords: query,
+        city: '南京',
+        citylimit: 'true',
+        offset: '8',
+        extensions: 'all',
+        key: amapKey,
+      });
+      const resp = await fetch(`https://restapi.amap.com/v3/place/text?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.status === '1' && Array.isArray(data.pois)) {
+          for (const poi of data.pois) {
+            const locStr = typeof poi.location === 'string' ? poi.location : '';
+            const [lngStr, latStr] = locStr.split(',');
+            const gcjLng = Number(lngStr);
+            const gcjLat = Number(latStr);
+            if (!Number.isFinite(gcjLat) || !Number.isFinite(gcjLng)) continue;
+            const coords = normalizeChinaGcjCoords(gcjLat, gcjLng);
+            const name = String(poi.name || query).trim().slice(0, 160);
+            const rawAddr = typeof poi.address === 'string' ? poi.address : '';
+            const district = typeof poi.adname === 'string' ? poi.adname : '';
+            const fullAddr = [district, rawAddr].filter(Boolean).join(' · ').slice(0, 220);
+            const biz = poi.biz_ext && typeof poi.biz_ext === 'object' ? poi.biz_ext : {};
+            const openHours =
+              typeof biz.open_time === 'string'
+                ? biz.open_time.trim().slice(0, 120)
+                : typeof biz.opentime2 === 'string'
+                ? biz.opentime2.trim().slice(0, 120)
+                : '';
+            const dedupKey = `${name}::${coords.lat.toFixed(4)},${coords.lon.toFixed(4)}`;
+            if (seen.has(dedupKey)) continue;
+            seen.add(dedupKey);
+            const typeStr = String(poi.type || '');
+            const isFood = /餐饮|小吃|咖啡|茶艺|甜品|火锅|面馆/.test(typeStr);
+            const isAnchor = /住宿|酒店|宾馆|火车站|地铁站|机场|公交|商务住宅/.test(typeStr);
+            results.push({
+              id: `amap_${String(poi.id || results.length).slice(0, 80)}`,
+              name,
+              address: fullAddr || rawAddr,
+              lat: coords.lat,
+              lon: coords.lon,
+              openHours,
+              category: isFood ? 'food' : isAnchor ? 'anchor' : 'play',
+              source: 'amap',
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Amap place/text warning:', err?.message || err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 2. Amap Geocode fallback for pure street addresses if POI search returned < 2 results
+  if (results.length < 2) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const params = new URLSearchParams({
+        address: query,
+        city: '南京',
+        key: amapKey,
+      });
+      const resp = await fetch(`https://restapi.amap.com/v3/geocode/geo?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.status === '1' && Array.isArray(data.geocodes)) {
+          for (const g of data.geocodes.slice(0, 3)) {
+            const locStr = typeof g.location === 'string' ? g.location : '';
+            const [lngStr, latStr] = locStr.split(',');
+            const gcjLng = Number(lngStr);
+            const gcjLat = Number(latStr);
+            if (!Number.isFinite(gcjLat) || !Number.isFinite(gcjLng)) continue;
+            const coords = normalizeChinaGcjCoords(gcjLat, gcjLng);
+            const formatted = String(g.formatted_address || query).slice(0, 220);
+            const dedupKey = `${formatted}::${coords.lat.toFixed(4)},${coords.lon.toFixed(4)}`;
+            if (seen.has(dedupKey)) continue;
+            seen.add(dedupKey);
+            results.push({
+              id: `amapgeo_${results.length}_${Math.round(coords.lat * 1e4)}`,
+              name: formatted.slice(0, 160),
+              address: formatted,
+              lat: coords.lat,
+              lon: coords.lon,
+              openHours: '',
+              category: 'anchor',
+              source: 'amap',
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Amap geocode warning:', err?.message || err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (results.length > 0) {
+    setCachedSearch(cacheKey, results);
+  }
+  return results;
 }
 
 async function queryGooglePlacesAndGeocode(query) {
@@ -83,7 +255,6 @@ async function queryGooglePlacesAndGeocode(query) {
   const results = [];
   const seen = new Set();
 
-  // 1. Places API (New) Text Search biased to Nanjing
   {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
@@ -115,7 +286,7 @@ async function queryGooglePlacesAndGeocode(query) {
           const lat = Number(p.location?.latitude);
           const lng = Number(p.location?.longitude);
           if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-          const coords = normalizeChinaGoogleCoords(lat, lng);
+          const coords = normalizeChinaGcjCoords(lat, lng);
           const name = String(p.displayName?.text || query).trim().slice(0, 160);
           const address = String(p.formattedAddress || '').slice(0, 220);
           const dedupKey = `${name}::${coords.lat.toFixed(4)},${coords.lon.toFixed(4)}`;
@@ -142,7 +313,6 @@ async function queryGooglePlacesAndGeocode(query) {
     }
   }
 
-  // 2. Geocoding API fallback/supplement for exact street addresses (e.g. 江苏省南京市江宁区延祥路66号)
   if (results.length < 3) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
@@ -164,7 +334,7 @@ async function queryGooglePlacesAndGeocode(query) {
           const lat = Number(item.geometry?.location?.lat);
           const lng = Number(item.geometry?.location?.lng);
           if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-          const coords = normalizeChinaGoogleCoords(lat, lng);
+          const coords = normalizeChinaGcjCoords(lat, lng);
           const addr = String(item.formatted_address || '').slice(0, 220);
           const shortName =
             String(item.address_components?.[0]?.long_name || query).trim().slice(0, 160);
@@ -354,19 +524,20 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Minimal health endpoint (exposes no user or catalog data)
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
-// Verify session & ensure catalog is seeded in Firestore
+// Verify session, seed catalog, and report whether Amap search is configured (never returns key)
 app.get('/api/me', requireAuthorizedOwner, async (req, res) => {
   try {
     await ensureCatalogSeeded();
+    const amapKey = await getOwnerAmapKey(req.user.uid);
     res.json({
       authorized: true,
       uid: req.user.uid,
       email: req.user.email,
+      amapConfigured: Boolean(amapKey),
       city: seedData.city,
       videos: seedData.videos,
       unmappedStores: seedData.unmappedStores,
@@ -377,7 +548,48 @@ app.get('/api/me', requireAuthorizedOwner, async (req, res) => {
   }
 });
 
-// Live place search: Nanjing catalog + Google Places & Geocoding (server-side) + Nominatim fallback
+// Save & validate the owner's Amap WebService key in server-only Firestore ownerSecrets/{uid}
+app.post('/api/settings/amap-key', requireAuthorizedOwner, async (req, res) => {
+  try {
+    const rawKey = typeof req.body?.amapKey === 'string' ? req.body.amapKey.trim() : '';
+    if (!rawKey || rawKey.length < 16 || rawKey.length > 128) {
+      return res.status(400).json({ error: 'Please provide a valid Amap WebService API key.' });
+    }
+    const check = await validateAmapWebServiceKey(rawKey);
+    if (!check.ok) {
+      return res.status(400).json({
+        error: `Amap key verification failed: ${check.error}. Make sure it is a Web服务 (WebService) key.`,
+      });
+    }
+    await adminDb.collection('ownerSecrets').doc(req.user.uid).set(
+      {
+        amapKey: rawKey,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+    ownerAmapKeyCache.set(req.user.uid, rawKey);
+    searchCache.clear();
+    return res.json({ ok: true, amapConfigured: true });
+  } catch (err) {
+    console.error('Save Amap key error:', err);
+    return res.status(500).json({ error: 'Failed to save Amap search key' });
+  }
+});
+
+app.delete('/api/settings/amap-key', requireAuthorizedOwner, async (req, res) => {
+  try {
+    await adminDb.collection('ownerSecrets').doc(req.user.uid).delete();
+    ownerAmapKeyCache.set(req.user.uid, '');
+    searchCache.clear();
+    return res.json({ ok: true, amapConfigured: Boolean(ENV_AMAP_KEY) });
+  } catch (err) {
+    console.error('Delete Amap key error:', err);
+    return res.status(500).json({ error: 'Failed to remove Amap search key' });
+  }
+});
+
+// Live place search: Nanjing catalog + Amap (when configured) -> Google Places/Geocode -> Nominatim
 app.get('/api/search-places', requireAuthorizedOwner, async (req, res) => {
   try {
     const query = String(req.query.q || '').trim();
@@ -409,17 +621,31 @@ app.get('/api/search-places', requireAuthorizedOwner, async (req, res) => {
         source: 'catalog',
       }));
 
-    let externalMatches = await queryGooglePlacesAndGeocode(query);
+    const amapKey = await getOwnerAmapKey(req.user.uid);
+    let externalMatches = [];
+    let provider = 'none';
+
+    if (amapKey) {
+      externalMatches = await queryAmapPlacesAndGeocode(query, amapKey);
+      provider = 'amap';
+    }
+    if (externalMatches.length === 0) {
+      externalMatches = await queryGooglePlacesAndGeocode(query);
+      if (externalMatches.length > 0) provider = 'google';
+    }
     if (externalMatches.length === 0) {
       const biasedQuery = query.includes('南京') ? query : `南京 ${query}`;
       externalMatches = await queryNominatimThrottled(biasedQuery, '6');
       if (externalMatches.length === 0 && !query.includes('南京')) {
         externalMatches = await queryNominatimThrottled(query, '6');
       }
+      if (externalMatches.length > 0) provider = 'osm';
     }
 
     return res.json({
       query,
+      provider,
+      amapConfigured: Boolean(amapKey),
       results: [...catalogMatches, ...externalMatches],
     });
   } catch (err) {
@@ -485,7 +711,6 @@ app.post('/api/plan-route', requireAuthorizedOwner, async (req, res) => {
   }
 });
 
-// Explicit 404 JSON for unknown /api/* routes before SPA fallback
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Not found' });
 });

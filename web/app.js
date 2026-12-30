@@ -42,6 +42,7 @@ const state = {
   unsubscribers: [],
   initializedSelection: false,
   hasFitBoundsOnce: false,
+  amapConfigured: false,
 };
 
 // DOM references
@@ -58,6 +59,15 @@ const el = {
   btnDeniedSignout: document.getElementById('btn-denied-signout'),
   appShell: document.getElementById('app-shell'),
   topbarMeta: document.getElementById('topbar-meta'),
+  btnAmapSettings: document.getElementById('btn-amap-settings'),
+  amapModal: document.getElementById('amap-modal'),
+  amapModalStatus: document.getElementById('amap-modal-status'),
+  amapModalForm: document.getElementById('amap-modal-form'),
+  amapKeyInput: document.getElementById('amap-key-input'),
+  amapModalError: document.getElementById('amap-modal-error'),
+  btnAmapRemove: document.getElementById('btn-amap-remove'),
+  btnAmapCancel: document.getElementById('btn-amap-cancel'),
+  btnAmapSave: document.getElementById('btn-amap-save'),
   userEmailLabel: document.getElementById('user-email-label'),
   btnSignout: document.getElementById('btn-signout'),
   departureTime: document.getElementById('departure-time'),
@@ -1401,6 +1411,82 @@ function switchTab(tabName) {
   });
 }
 
+function updateAmapBadge() {
+  if (state.amapConfigured) {
+    el.btnAmapSettings.textContent = '✓ Amap Search';
+    el.btnAmapSettings.style.borderColor = 'var(--emerald)';
+    el.btnAmapSettings.style.color = 'var(--emerald)';
+    el.btnAmapRemove.classList.remove('hidden');
+    el.amapModalStatus.textContent =
+      'Amap WebService search is active for your account. Paste a new key below to update it, or remove it anytime.';
+  } else {
+    el.btnAmapSettings.textContent = '⚙ Setup Amap';
+    el.btnAmapSettings.style.borderColor = '';
+    el.btnAmapSettings.style.color = '';
+    el.btnAmapRemove.classList.add('hidden');
+    el.amapModalStatus.textContent =
+      'Paste your Amap WebService (Web服务) key once for accurate Chinese addresses, hotels, and POI search. Stored server-side only for your account.';
+  }
+}
+
+function openAmapModal() {
+  el.amapKeyInput.value = '';
+  el.amapModalError.classList.add('hidden');
+  updateAmapBadge();
+  el.amapModal.classList.remove('hidden');
+  el.amapKeyInput.focus();
+}
+
+function closeAmapModal() {
+  el.amapKeyInput.value = '';
+  el.amapModalError.classList.add('hidden');
+  el.amapModal.classList.add('hidden');
+}
+
+function bindAmapSettingsEvents() {
+  el.btnAmapSettings.addEventListener('click', openAmapModal);
+  el.btnAmapCancel.addEventListener('click', closeAmapModal);
+
+  el.amapModalForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const key = el.amapKeyInput.value.trim();
+    if (!key) return;
+    el.amapModalError.classList.add('hidden');
+    el.btnAmapSave.disabled = true;
+    el.btnAmapSave.textContent = 'Verifying...';
+    try {
+      const res = await authedFetch('/api/settings/amap-key', {
+        method: 'POST',
+        body: JSON.stringify({ amapKey: key }),
+      });
+      state.amapConfigured = Boolean(res.amapConfigured);
+      updateAmapBadge();
+      closeAmapModal();
+      showToast('Amap place search enabled!');
+    } catch (err) {
+      el.amapModalError.textContent = err?.message || 'Failed to verify Amap key';
+      el.amapModalError.classList.remove('hidden');
+    } finally {
+      el.btnAmapSave.disabled = false;
+      el.btnAmapSave.textContent = 'Save & Verify';
+    }
+  });
+
+  el.btnAmapRemove.addEventListener('click', async () => {
+    el.amapModalError.classList.add('hidden');
+    try {
+      const res = await authedFetch('/api/settings/amap-key', { method: 'DELETE' });
+      state.amapConfigured = Boolean(res.amapConfigured);
+      updateAmapBadge();
+      closeAmapModal();
+      showToast('Removed saved Amap key');
+    } catch (err) {
+      el.amapModalError.textContent = err?.message || 'Failed to remove key';
+      el.amapModalError.classList.remove('hidden');
+    }
+  });
+}
+
 function resetState() {
   state.user = null;
   state.stores = [];
@@ -1416,12 +1502,14 @@ function resetState() {
   state.currentPlan = null;
   state.initializedSelection = false;
   state.hasFitBoundsOnce = false;
+  state.amapConfigured = false;
   if (markersLayer) markersLayer.clearLayers();
   if (routeLayer) routeLayer.clearLayers();
 }
 
 // Initialize auth lifecycle
 bindEvents();
+bindAmapSettingsEvents();
 
 if (window.self !== window.top) {
   showStandaloneFallback('Open this link in your browser window to complete Google Sign-In.');
@@ -1447,9 +1535,11 @@ onAuthStateChanged(auth, async (user) => {
   state.user = user;
 
   try {
-    await authedFetch('/api/me');
+    const me = await authedFetch('/api/me');
     if (auth.currentUser?.uid !== user.uid) return;
 
+    state.amapConfigured = Boolean(me?.amapConfigured);
+    updateAmapBadge();
     el.authLoading.classList.add('hidden');
     el.userEmailLabel.textContent = user.email || '';
     el.authGate.classList.add('hidden');
