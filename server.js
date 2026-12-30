@@ -6,6 +6,7 @@ import { initializeApp, applicationDefault, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { planTimeWindowRoute } from './lib/planner.js';
+import { gcj02ToWgs84, outOfChina } from './lib/geo.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +16,7 @@ if (!ALLOWED_OWNER_EMAIL) {
   throw new Error('ALLOWED_OWNER_EMAIL environment variable is required (fail-closed).');
 }
 
+const GOOGLE_MAPS_API_KEY = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
 const NOMINATIM_CONTACT = (
   process.env.NOMINATIM_CONTACT || 'https://github.com/timothyliu-ty/bilibili-foodie-analyzer'
 ).trim();
@@ -36,41 +38,171 @@ const adminDb = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
 
 let catalogSeedPromise = null;
 
-// Simple 10-min TTL LRU cache + 1 req/sec serial throttle for Nominatim usage policy compliance
-const NOMINATIM_CACHE_TTL_MS = 10 * 60 * 1000;
-const NOMINATIM_CACHE_MAX = 200;
-const nominatimCache = new Map();
+// Shared 10-min TTL LRU cache for place search results
+const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
+const SEARCH_CACHE_MAX = 250;
+const searchCache = new Map();
 let lastNominatimCallMs = 0;
 let nominatimQueue = Promise.resolve();
 
-function getCachedNominatim(key) {
-  const entry = nominatimCache.get(key);
+function getCachedSearch(key) {
+  const entry = searchCache.get(key);
   if (!entry) return null;
-  if (Date.now() - entry.ts > NOMINATIM_CACHE_TTL_MS) {
-    nominatimCache.delete(key);
+  if (Date.now() - entry.ts > SEARCH_CACHE_TTL_MS) {
+    searchCache.delete(key);
     return null;
   }
-  // Refresh LRU order
-  nominatimCache.delete(key);
-  nominatimCache.set(key, entry);
+  searchCache.delete(key);
+  searchCache.set(key, entry);
   return entry.results;
 }
 
-function setCachedNominatim(key, results) {
-  if (nominatimCache.size >= NOMINATIM_CACHE_MAX) {
-    const oldestKey = nominatimCache.keys().next().value;
-    if (oldestKey !== undefined) nominatimCache.delete(oldestKey);
+function setCachedSearch(key, results) {
+  if (searchCache.size >= SEARCH_CACHE_MAX) {
+    const oldestKey = searchCache.keys().next().value;
+    if (oldestKey !== undefined) searchCache.delete(oldestKey);
   }
-  nominatimCache.set(key, { ts: Date.now(), results });
+  searchCache.set(key, { ts: Date.now(), results });
 }
 
-function queryNominatimThrottled(searchQuery, limit = '8') {
-  const cacheKey = `${searchQuery.toLowerCase()}::${limit}`;
-  const cached = getCachedNominatim(cacheKey);
+function normalizeChinaGoogleCoords(lat, lng) {
+  // Google Maps returns GCJ-02 inside mainland China; convert to WGS-84 for unified storage & routing
+  if (!outOfChina(lng, lat)) {
+    const [wgsLng, wgsLat] = gcj02ToWgs84(lng, lat);
+    return { lat: Number(wgsLat.toFixed(6)), lon: Number(wgsLng.toFixed(6)) };
+  }
+  return { lat: Number(lat.toFixed(6)), lon: Number(lng.toFixed(6)) };
+}
+
+async function queryGooglePlacesAndGeocode(query) {
+  if (!GOOGLE_MAPS_API_KEY) return [];
+  const cacheKey = `gmaps::${query.toLowerCase()}`;
+  const cached = getCachedSearch(cacheKey);
+  if (cached) return cached;
+
+  const results = [];
+  const seen = new Set();
+
+  // 1. Places API (New) Text Search biased to Nanjing
+  {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const resp = await fetch('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': GOOGLE_MAPS_API_KEY,
+          'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location,places.types',
+        },
+        body: JSON.stringify({
+          textQuery: query.includes('南京') ? query : `南京 ${query}`,
+          languageCode: 'zh-CN',
+          regionCode: 'CN',
+          pageSize: 6,
+          locationBias: {
+            circle: {
+              center: { latitude: 32.0418, longitude: 118.7841 },
+              radius: 50000.0,
+            },
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        for (const p of Array.isArray(data.places) ? data.places : []) {
+          const lat = Number(p.location?.latitude);
+          const lng = Number(p.location?.longitude);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          const coords = normalizeChinaGoogleCoords(lat, lng);
+          const name = String(p.displayName?.text || query).trim().slice(0, 160);
+          const address = String(p.formattedAddress || '').slice(0, 220);
+          const dedupKey = `${name}::${coords.lat.toFixed(4)},${coords.lon.toFixed(4)}`;
+          if (seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
+          const types = Array.isArray(p.types) ? p.types : [];
+          const isFood = types.some((t) => /restaurant|cafe|bakery|food|meal/.test(String(t)));
+          results.push({
+            id: `gplace_${String(p.id || results.length).slice(0, 80)}`,
+            name,
+            address,
+            lat: coords.lat,
+            lon: coords.lon,
+            openHours: '',
+            category: isFood ? 'food' : 'play',
+            source: 'map_search',
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('Google Places search warning:', err?.message || err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 2. Geocoding API fallback/supplement for exact street addresses (e.g. 江苏省南京市江宁区延祥路66号)
+  if (results.length < 3) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const params = new URLSearchParams({
+        address: query.includes('南京') ? query : `南京 ${query}`,
+        language: 'zh-CN',
+        region: 'cn',
+        bounds: '31.55,118.35|32.45,119.25',
+        key: GOOGLE_MAPS_API_KEY,
+      });
+      const resp = await fetch(
+        `https://maps.googleapis.com/maps/api/geocode/json?${params.toString()}`,
+        { signal: controller.signal }
+      );
+      if (resp.ok) {
+        const data = await resp.json();
+        for (const item of Array.isArray(data.results) ? data.results.slice(0, 4) : []) {
+          const lat = Number(item.geometry?.location?.lat);
+          const lng = Number(item.geometry?.location?.lng);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          const coords = normalizeChinaGoogleCoords(lat, lng);
+          const addr = String(item.formatted_address || '').slice(0, 220);
+          const shortName =
+            String(item.address_components?.[0]?.long_name || query).trim().slice(0, 160);
+          const dedupKey = `${shortName}::${coords.lat.toFixed(4)},${coords.lon.toFixed(4)}`;
+          if (seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
+          results.push({
+            id: `ggeo_${String(item.place_id || results.length).slice(0, 80)}`,
+            name: shortName,
+            address: addr,
+            lat: coords.lat,
+            lon: coords.lon,
+            openHours: '',
+            category: 'anchor',
+            source: 'map_search',
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('Google Geocode warning:', err?.message || err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (results.length > 0) {
+    setCachedSearch(cacheKey, results);
+  }
+  return results;
+}
+
+function queryNominatimThrottled(searchQuery, limit = '6') {
+  const cacheKey = `osm::${searchQuery.toLowerCase()}::${limit}`;
+  const cached = getCachedSearch(cacheKey);
   if (cached) return Promise.resolve(cached);
 
   const task = nominatimQueue.then(async () => {
-    const recheck = getCachedNominatim(cacheKey);
+    const recheck = getCachedSearch(cacheKey);
     if (recheck) return recheck;
 
     const elapsed = Date.now() - lastNominatimCallMs;
@@ -113,7 +245,7 @@ function queryNominatimThrottled(searchQuery, limit = '8') {
               : 'play',
           source: 'map_search',
         }));
-      setCachedNominatim(cacheKey, mapped);
+      setCachedSearch(cacheKey, mapped);
       return mapped;
     } catch (err) {
       console.warn('Nominatim search warning:', err?.message || err);
@@ -245,7 +377,7 @@ app.get('/api/me', requireAuthorizedOwner, async (req, res) => {
   }
 });
 
-// Live place search: Nanjing catalog + throttled/cached OpenStreetMap Nominatim
+// Live place search: Nanjing catalog + Google Places & Geocoding (server-side) + Nominatim fallback
 app.get('/api/search-places', requireAuthorizedOwner, async (req, res) => {
   try {
     const query = String(req.query.q || '').trim();
@@ -277,15 +409,18 @@ app.get('/api/search-places', requireAuthorizedOwner, async (req, res) => {
         source: 'catalog',
       }));
 
-    const biasedQuery = query.includes('南京') ? query : `南京 ${query}`;
-    let nominatimMatches = await queryNominatimThrottled(biasedQuery, '8');
-    if (nominatimMatches.length === 0 && !query.includes('南京')) {
-      nominatimMatches = await queryNominatimThrottled(query, '6');
+    let externalMatches = await queryGooglePlacesAndGeocode(query);
+    if (externalMatches.length === 0) {
+      const biasedQuery = query.includes('南京') ? query : `南京 ${query}`;
+      externalMatches = await queryNominatimThrottled(biasedQuery, '6');
+      if (externalMatches.length === 0 && !query.includes('南京')) {
+        externalMatches = await queryNominatimThrottled(query, '6');
+      }
     }
 
     return res.json({
       query,
-      results: [...catalogMatches, ...nominatimMatches],
+      results: [...catalogMatches, ...externalMatches],
     });
   } catch (err) {
     console.error('Search places error:', err);
