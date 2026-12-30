@@ -54,6 +54,9 @@ def _sanitize_store(store: EnrichedStore) -> dict[str, Any]:
     data["bilibili_url"] = _sanitize_external_url(store.bilibili_url)
     data["amap_url"] = _sanitize_external_url(store.amap_url)
     data["dianping_url"] = _sanitize_external_url(store.dianping_url)
+    for ref in data.get("video_refs", []):
+        if isinstance(ref, dict):
+            ref["bilibili_url"] = _sanitize_external_url(str(ref.get("bilibili_url") or ""))
     # Strip any citation URLs that aren't https
     for fs in data.get("field_sources", {}).values():
         fs["citation_urls"] = [u for u in fs.get("citation_urls", []) if isinstance(u, str) and u.startswith("https://")]
@@ -83,6 +86,15 @@ def render_report_html(
     available_modes = [m for m in ("transit", "driving", "walking") if routing.modes.get(m) and routing.modes[m].available]
     initial_mode = default_mode if default_mode in available_modes else (available_modes[0] if available_modes else "driving")
 
+    source_videos = [
+        {
+            "bvid": v.bvid,
+            "title": v.title,
+            "bilibili_url": _sanitize_external_url(v.bilibili_url),
+        }
+        for v in meta.source_videos
+    ]
+
     payload = {
         "video": {
             "bvid": meta.bvid,
@@ -91,6 +103,7 @@ def render_report_html(
             "owner": meta.owner_name,
             "duration_sec": meta.duration_sec,
             "source_url": _sanitize_external_url(meta.source_url) or f"https://www.bilibili.com/video/{meta.bvid}",
+            "source_videos": source_videos,
             "quality_note": meta.quality_note,
         },
         "primary_city": enrichment.primary_city,

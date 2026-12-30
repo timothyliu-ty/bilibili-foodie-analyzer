@@ -260,7 +260,14 @@
         clearEl(metaEl);
         if (DATA.video.owner) metaEl.appendChild(el("span", "", "UP: " + DATA.video.owner));
         if (DATA.primary_city) metaEl.appendChild(el("span", "", "城市: " + DATA.primary_city));
-        if (DATA.video.source_url) metaEl.appendChild(safeLink(DATA.video.source_url, "查看原视频"));
+        const sv = DATA.video.source_videos || [];
+        if (sv.length > 1) {
+          sv.forEach((v, idx) => {
+            if (v.bilibili_url) metaEl.appendChild(safeLink(v.bilibili_url, "原视频" + (idx + 1) + " (" + v.bvid + ")"));
+          });
+        } else if (DATA.video.source_url) {
+          metaEl.appendChild(safeLink(DATA.video.source_url, "查看原视频"));
+        }
         if (DATA.video.quality_note) metaEl.appendChild(el("span", "pill warn", DATA.video.quality_note));
 
         const countsEl = document.getElementById("counts-bar");
@@ -621,9 +628,21 @@
           } else {
             card.appendChild(el("div", "dishes", "推荐菜: 未知"));
           }
+          if (store.dishes_mentioned_in_video && store.dishes_mentioned_in_video.length) {
+            card.appendChild(el("div", "dishes", "视频提及: " + store.dishes_mentioned_in_video.join("、")));
+          }
 
           const links = el("div", "card-links");
-          if (store.bilibili_url) links.appendChild(safeLink(store.bilibili_url, "▶ " + fmtTimestamp(store.first_seen_sec)));
+          const refs = store.video_refs || [];
+          if (refs.length > 1) {
+            refs.forEach((r, rIdx) => {
+              if (r.bilibili_url) {
+                links.appendChild(safeLink(r.bilibili_url, "▶ V" + (rIdx + 1) + " " + fmtTimestamp(r.first_seen_sec)));
+              }
+            });
+          } else if (store.bilibili_url) {
+            links.appendChild(safeLink(store.bilibili_url, "▶ " + fmtTimestamp(store.first_seen_sec)));
+          }
           if (store.amap_url) links.appendChild(safeLink(store.amap_url, "高德地图"));
           if (store.dianping_url) links.appendChild(safeLink(store.dianping_url, "大众点评"));
           card.appendChild(links);

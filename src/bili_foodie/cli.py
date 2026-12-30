@@ -16,6 +16,7 @@ from bili_foodie.enrich import BailianSearchDianpingEnricher, enrich_stores
 from bili_foodie.extract import extract_stores
 from bili_foodie.ingest import BilibiliIngestError, ingest_video, parse_bilibili_url
 from bili_foodie.media import prepare_media
+from bili_foodie.merge import merge_video_results
 from bili_foodie.models import (
     EnrichmentResult,
     ExtractionResult,
@@ -89,154 +90,188 @@ def _run_doctor(settings: Settings) -> int:
     return 0 if ok else 1
 
 
+def _run_single_video_to_enrichment(
+    url: str,
+    start_idx: int,
+    args: argparse.Namespace,
+    settings: Settings,
+    cache: StageCache,
+    bailian_holder: list[BailianClient | None],
+    amap_holder: list[AmapClient | None],
+    timings: dict[str, float],
+) -> tuple[VideoMeta, EnrichmentResult, str, UsageStats]:
+    """Run Stages 1..4 (or load from cache according to start_idx) for one video URL."""
+    usage = UsageStats()
+    bvid: str | None = None
+    scope: str | None = None
+    requested_page = 1
+
+    if start_idx > 0:
+        ref = parse_bilibili_url(url)
+        bvid = ref.bvid
+        requested_page = ref.page
+        if not bvid:
+            raise ValueError("--from-stage > ingest requires a BV ID or URL containing a BV ID.")
+        scope = cache_scope_id(bvid, requested_page)
+
+    video_path: Path | None = None
+    manifest: MediaManifest | None = None
+    extraction: ExtractionResult | None = None
+
+    # Stage 1: Ingest
+    if start_idx <= 0:
+        t0 = time.monotonic()
+        meta, video_path = ingest_video(
+            url,
+            settings=settings,
+            cache=cache,
+            force_refresh=args.force_refresh,
+            download=True,
+        )
+        bvid = meta.bvid
+        scope = cache_scope_id(meta.bvid, meta.page)
+        timings["ingest"] = timings.get("ingest", 0.0) + (time.monotonic() - t0)
+        print(f"[1/6 Ingest] {meta.bvid} (p={meta.page}) — {meta.title} ({meta.duration_sec}s)")
+    else:
+        assert bvid is not None and scope is not None
+        meta = cache.load_any_key(scope, "01_meta", VideoMeta)
+        if meta is None or meta.page != requested_page:
+            raise LookupError(
+                f"No cached 01_meta found for {bvid} (p={requested_page}). Run from --from-stage ingest first."
+            )
+
+    assert meta is not None and bvid is not None and scope is not None
+
+    # Stage 2: Media Prep
+    if start_idx <= 1:
+        t0 = time.monotonic()
+        if video_path is None or not video_path.exists():
+            meta, video_path = ingest_video(url, settings=settings, cache=cache, download=True)
+        assert video_path is not None
+        manifest = prepare_media(
+            meta=meta,
+            video_path=video_path,
+            work_dir=cache.video_dir(scope) / "media",
+            cache=cache,
+            keep_video=args.keep_video,
+            force_refresh=args.force_refresh,
+        )
+        timings["media"] = timings.get("media", 0.0) + (time.monotonic() - t0)
+        print(
+            f"[2/6 Media] {meta.bvid}: {len(manifest.audio_chunks)} audio chunks, "
+            f"{len(manifest.keyframes)} deduplicated keyframes"
+        )
+    elif start_idx == 2:
+        manifest = cache.load_any_key(scope, "02_media", MediaManifest)
+        if manifest is None:
+            raise LookupError(f"No cached 02_media found for {scope}.")
+
+    # Stage 3: Multimodal Extraction
+    if start_idx <= 2:
+        assert manifest is not None
+        t0 = time.monotonic()
+        if bailian_holder[0] is None:
+            bailian_holder[0] = BailianClient(settings)
+        extraction, usage3 = extract_stores(
+            meta=meta,
+            manifest=manifest,
+            client=bailian_holder[0],
+            settings=settings,
+            cache=cache,
+            force_refresh=args.force_refresh,
+        )
+        usage = usage.add(usage3)
+        timings["extract"] = timings.get("extract", 0.0) + (time.monotonic() - t0)
+        print(
+            f"[3/6 Extract] {meta.bvid}: {len(extraction.stores)} visited stores "
+            f"(primary city: {extraction.primary_city or 'unknown'})"
+        )
+    elif start_idx == 3:
+        extraction = cache.load_any_key(scope, "03_extracted", ExtractionResult)
+        if extraction is None:
+            raise LookupError(f"No cached 03_extracted found for {scope}.")
+
+    # Stage 4: Enrichment
+    if start_idx <= 3:
+        assert extraction is not None
+        if not settings.amap_api_key:
+            raise ValueError("AMAP_API_KEY is required for Stage 4/5. Run `bili-foodie doctor`.")
+        t0 = time.monotonic()
+        if amap_holder[0] is None:
+            amap_holder[0] = AmapClient(api_key=settings.amap_api_key, qps=settings.amap_qps)
+        enrichers = []
+        if not args.skip_dianping_search:
+            if bailian_holder[0] is None:
+                bailian_holder[0] = BailianClient(settings)
+            enrichers.append(BailianSearchDianpingEnricher(bailian_holder[0], model=settings.qwen_search_model))
+        enrichment, usage4 = enrich_stores(
+            meta=meta,
+            extraction=extraction,
+            amap=amap_holder[0],
+            enrichers=enrichers,
+            cache=cache,
+            force_refresh=args.force_refresh,
+        )
+        usage = usage.add(usage4)
+        timings["enrich"] = timings.get("enrich", 0.0) + (time.monotonic() - t0)
+        print(
+            f"[4/6 Enrich] {meta.bvid}: Mapped {len(enrichment.mapped_stores)}/{enrichment.total_extracted} stores "
+            f"({len(enrichment.unmapped_stores)} unmapped)"
+        )
+    else:
+        enrichment = cache.load_any_key(scope, "04_enriched", EnrichmentResult)
+        if enrichment is None:
+            raise LookupError(f"No cached 04_enriched found for {scope}.")
+
+    return meta, enrichment, scope, usage
+
+
 def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
     cache = StageCache(settings.cache_dir)
     start_idx = _STAGES.index(args.from_stage)
     timings: dict[str, float] = {}
     total_usage = UsageStats()
 
-    bvid: str | None = None
-    scope: str | None = None
-    requested_page = 1
-    if start_idx > 0:
-        ref = parse_bilibili_url(args.url)
-        bvid = ref.bvid
-        requested_page = ref.page
-        if not bvid:
-            print("ERROR: --from-stage > ingest requires a BV ID or URL containing a BV ID.", file=sys.stderr)
-            return 2
-        scope = cache_scope_id(bvid, requested_page)
-
-    meta: VideoMeta | None = None
-    video_path: Path | None = None
-    manifest: MediaManifest | None = None
-    extraction: ExtractionResult | None = None
-    enrichment: EnrichmentResult | None = None
-    routing: RoutingResult | None = None
-
-    bailian: BailianClient | None = None
-    amap: AmapClient | None = None
+    bailian_holder: list[BailianClient | None] = [None]
+    amap_holder: list[AmapClient | None] = [None]
 
     try:
-        # Stage 1: Ingest
-        if start_idx <= 0:
-            t0 = time.monotonic()
-            need_download = start_idx <= 1
-            meta, video_path = ingest_video(
-                args.url,
+        per_video: list[tuple[VideoMeta, EnrichmentResult]] = []
+        scopes: list[str] = []
+        for url in args.urls:
+            v_meta, v_enr, v_scope, v_usage = _run_single_video_to_enrichment(
+                url=url,
+                start_idx=start_idx,
+                args=args,
                 settings=settings,
                 cache=cache,
-                force_refresh=args.force_refresh,
-                download=need_download,
+                bailian_holder=bailian_holder,
+                amap_holder=amap_holder,
+                timings=timings,
             )
-            bvid = meta.bvid
-            scope = cache_scope_id(meta.bvid, meta.page)
-            timings["ingest"] = time.monotonic() - t0
-            print(f"[1/6 Ingest] {meta.bvid} (p={meta.page}) — {meta.title} ({meta.duration_sec}s)")
+            per_video.append((v_meta, v_enr))
+            scopes.append(v_scope)
+            total_usage = total_usage.add(v_usage)
+
+        if len(per_video) == 1:
+            meta, enrichment = per_video[0]
+            scope = scopes[0]
         else:
-            assert bvid is not None and scope is not None
-            meta = cache.load_any_key(scope, "01_meta", VideoMeta)
-            if meta is None or meta.page != requested_page:
-                print(
-                    f"ERROR: No cached 01_meta found for {bvid} (p={requested_page}). "
-                    "Run from --from-stage ingest first.",
-                    file=sys.stderr,
-                )
-                return 2
-
-        assert meta is not None and bvid is not None and scope is not None
-
-        # Stage 2: Media Prep
-        if start_idx <= 1:
-            t0 = time.monotonic()
-            if video_path is None or not video_path.exists():
-                meta, video_path = ingest_video(args.url, settings=settings, cache=cache, download=True)
-            assert video_path is not None
-            manifest = prepare_media(
-                meta=meta,
-                video_path=video_path,
-                work_dir=cache.video_dir(scope) / "media",
-                cache=cache,
-                keep_video=args.keep_video,
-                force_refresh=args.force_refresh,
-            )
-            timings["media"] = time.monotonic() - t0
+            meta, enrichment = merge_video_results(per_video)
+            scope = "__".join(scopes)
             print(
-                f"[2/6 Media] {len(manifest.audio_chunks)} audio chunks, "
-                f"{len(manifest.keyframes)} deduplicated keyframes"
+                f"[Merge] Combined {len(per_video)} videos -> "
+                f"{len(enrichment.mapped_stores)} unique mapped stores, "
+                f"{len(enrichment.unmapped_stores)} unmapped"
             )
-        elif start_idx == 2:
-            manifest = cache.load_any_key(scope, "02_media", MediaManifest)
-            if manifest is None:
-                print(f"ERROR: No cached 02_media found for {scope}.", file=sys.stderr)
-                return 2
-
-        # Stage 3: Multimodal Extraction
-        if start_idx <= 2:
-            assert manifest is not None
-            t0 = time.monotonic()
-            bailian = BailianClient(settings)
-            extraction, usage3 = extract_stores(
-                meta=meta,
-                manifest=manifest,
-                client=bailian,
-                settings=settings,
-                cache=cache,
-                force_refresh=args.force_refresh,
-            )
-            total_usage = total_usage.add(usage3)
-            timings["extract"] = time.monotonic() - t0
-            print(
-                f"[3/6 Extract] {len(extraction.stores)} visited stores "
-                f"(primary city: {extraction.primary_city or 'unknown'})"
-            )
-        elif start_idx == 3:
-            extraction = cache.load_any_key(scope, "03_extracted", ExtractionResult)
-            if extraction is None:
-                print(f"ERROR: No cached 03_extracted found for {scope}.", file=sys.stderr)
-                return 2
-
-        # Stage 4: Enrichment
-        if start_idx <= 3:
-            assert extraction is not None
-            if not settings.amap_api_key:
-                print("ERROR: AMAP_API_KEY is required for Stage 4/5. Run `bili-foodie doctor`.", file=sys.stderr)
-                return 2
-            t0 = time.monotonic()
-            amap = AmapClient(api_key=settings.amap_api_key, qps=settings.amap_qps)
-            enrichers = []
-            if not args.skip_dianping_search:
-                if bailian is None:
-                    bailian = BailianClient(settings)
-                enrichers.append(BailianSearchDianpingEnricher(bailian, model=settings.qwen_search_model))
-            enrichment, usage4 = enrich_stores(
-                meta=meta,
-                extraction=extraction,
-                amap=amap,
-                enrichers=enrichers,
-                cache=cache,
-                force_refresh=args.force_refresh,
-            )
-            total_usage = total_usage.add(usage4)
-            timings["enrich"] = time.monotonic() - t0
-            print(
-                f"[4/6 Enrich] Mapped {len(enrichment.mapped_stores)}/{enrichment.total_extracted} stores "
-                f"({len(enrichment.unmapped_stores)} unmapped)"
-            )
-        else:
-            enrichment = cache.load_any_key(scope, "04_enriched", EnrichmentResult)
-            if enrichment is None:
-                print(f"ERROR: No cached 04_enriched found for {scope}.", file=sys.stderr)
-                return 2
 
         # Stage 5: Multi-mode Routing Matrices
         if start_idx <= 4:
-            assert enrichment is not None
-            if amap is None:
+            if amap_holder[0] is None:
                 if not settings.amap_api_key:
                     print("ERROR: AMAP_API_KEY is required for Stage 5.", file=sys.stderr)
                     return 2
-                amap = AmapClient(api_key=settings.amap_api_key, qps=settings.amap_qps)
+                amap_holder[0] = AmapClient(api_key=settings.amap_api_key, qps=settings.amap_qps)
             est = estimate_amap_call_count(len(enrichment.mapped_stores), args.transit_neighbors)
             print(
                 f"[5/6 Route] Estimated Amap calls (uncached): driving={est['driving']}, "
@@ -246,7 +281,7 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
             routing = build_routing_matrices(
                 bvid=meta.bvid,
                 enrichment=enrichment,
-                amap=amap,
+                amap=amap_holder[0],
                 cache=cache,
                 transit_neighbors=args.transit_neighbors,
                 transit_time=args.transit_time,
@@ -266,7 +301,6 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
                 return 2
 
         # Stage 6: Interactive HTML Render
-        assert enrichment is not None and routing is not None
         t0 = time.monotonic()
         output_path = Path(args.output) if args.output else Path(f"{scope}_route.html")
         render_report_html(
@@ -286,12 +320,15 @@ def _run_analyze(args: argparse.Namespace, settings: Settings) -> int:
             f"amap_calls={total_usage.amap_calls} | timings: {timing_str}"
         )
         return 0
+    except (ValueError, LookupError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     except (BilibiliIngestError, AmapError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     finally:
-        if amap is not None:
-            amap.close()
+        if amap_holder[0] is not None:
+            amap_holder[0].close()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -303,8 +340,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help="Validate ffmpeg, yt-dlp, Bailian models, and Amap Web服务 API key.")
 
-    an = sub.add_parser("analyze", help="Analyze a Bilibili foodie vlog URL or BV ID.")
-    an.add_argument("url", help="Bilibili video URL (BV/av/b23.tv/?p=N) or BV ID.")
+    an = sub.add_parser("analyze", help="Analyze one or more Bilibili foodie vlog URLs or BV IDs.")
+    an.add_argument("urls", nargs="+", help="One or more Bilibili video URLs (BV/av/b23.tv/?p=N) or BV IDs.")
     an.add_argument("-o", "--output", default=None, help="Output standalone HTML file path.")
     an.add_argument(
         "--default-mode",

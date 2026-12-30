@@ -27,6 +27,13 @@ class SubtitleLine(BaseModel):
     content: str
 
 
+class VideoClipRef(BaseModel):
+    bvid: str
+    title: str = ""
+    first_seen_sec: int = 0
+    bilibili_url: str = ""
+
+
 class VideoMeta(BaseModel):
     bvid: str
     aid: int
@@ -40,6 +47,7 @@ class VideoMeta(BaseModel):
     subtitles: list[SubtitleLine] = Field(default_factory=list)
     quality_note: str | None = None
     source_url: str = ""
+    source_videos: list[VideoClipRef] = Field(default_factory=list)
 
 
 class AudioChunk(BaseModel):
@@ -152,6 +160,7 @@ class EnrichedStore(BaseModel):
     bilibili_url: str = ""
     amap_url: str = ""
     dianping_url: str = ""
+    video_refs: list[VideoClipRef] = Field(default_factory=list)
 
 
 class EnrichmentResult(BaseModel):
