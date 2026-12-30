@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nanjing Foodie Route Planner</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <!-- Auth Gate (shown before owner sign-in) -->
+  <div id="auth-gate" class="auth-gate">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-badge">NJ</span>
+        <div>
+          <h1>Nanjing Foodie Route Planner</h1>
+          <p class="auth-subtitle">Private day-trip planner with opening hours, custom stops, and live routing.</p>
+        </div>
+      </div>
+
+      <div id="auth-status-loading" class="auth-state">
+        <div class="spinner"></div>
+        <span>Checking your session...</span>
+      </div>
+
+      <div id="auth-status-signin" class="auth-state hidden">
+        <p class="auth-note">This itinerary planner is private. Sign in with your authorized Google account to continue.</p>
+        <button id="btn-google-signin" class="btn btn-primary btn-lg" type="button">
+          Sign in with Google
+        </button>
+        <div id="auth-popup-fallback" class="fallback-box hidden">
+          <p id="auth-error-text" class="error-text"></p>
+          <a id="open-standalone-link" class="btn btn-secondary" target="_blank" rel="noopener noreferrer">
+            Open in Browser to Sign In
+          </a>
+        </div>
+      </div>
+
+      <div id="auth-status-denied" class="auth-state hidden">
+        <div class="denied-banner">
+          <strong>Access Restricted</strong>
+          <p id="denied-email-text">This account is not authorized to view this planner.</p>
+        </div>
+        <button id="btn-denied-signout" class="btn btn-secondary" type="button">Sign out</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Planner Application (hidden until owner verified) -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-badge sm">NJ</span>
+        <div>
+          <div class="topbar-title">Nanjing Foodie Day-Trip Planner</div>
+          <div class="topbar-meta" id="topbar-meta">23 curated spots · Business-hours aware</div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="mode-group" role="group" aria-label="Travel mode">
+          <button class="mode-btn active" data-mode="transit" type="button">🚇 Transit</button>
+          <button class="mode-btn" data-mode="driving" type="button">🚗 Drive</button>
+          <button class="mode-btn" data-mode="walking" type="button">🚶 Walk</button>
+        </div>
+
+        <label class="time-pill" title="Departure time">
+          <span>Start</span>
+          <input id="departure-time" type="time" value="08:30" />
+        </label>
+
+        <button id="btn-amap-settings" class="btn btn-secondary btn-sm" type="button" title="Configure Amap place search">
+          ⚙ Amap Search
+        </button>
+
+        <div class="user-chip">
+          <span id="user-email-label" class="user-email"></span>
+          <button id="btn-signout" class="btn btn-ghost btn-sm" type="button">Sign out</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- Left Sidebar -->
+      <aside class="sidebar">
+        <!-- Route Summary Strip -->
+        <section class="summary-bar" id="summary-bar">
+          <div class="metric">
+            <span class="metric-val" id="metric-stops">0</span>
+            <span class="metric-lbl">Stops</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val" id="metric-travel">0m</span>
+            <span class="metric-lbl" id="metric-distance">0.0 km</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val" id="metric-finish">--:--</span>
+            <span class="metric-lbl" id="metric-wait">Finish</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val status-ok" id="metric-conflicts">0</span>
+            <span class="metric-lbl">Closed</span>
+          </div>
+        </section>
+
+        <!-- Start / End Anchor Card -->
+        <section class="panel-card">
+          <div class="panel-header">
+            <h2>Start &amp; Finish</h2>
+            <label class="checkbox-inline">
+              <input id="same-start-end" type="checkbox" />
+              <span>Round trip</span>
+            </label>
+          </div>
+          <div class="anchor-rows">
+            <div class="anchor-field-wrap">
+              <div class="anchor-row">
+                <span class="pin-tag pin-start">S</span>
+                <div class="anchor-info">
+                  <label class="anchor-label" for="start-address-input">Starting point</label>
+                  <input
+                    id="start-address-input"
+                    class="anchor-input"
+                    type="text"
+                    maxlength="120"
+                    placeholder="Type address, hotel, station (Auto if blank)"
+                    autocomplete="off"
+                  />
+                </div>
+                <button id="btn-search-start" class="btn btn-secondary btn-xs" type="button" title="Search start address">Find</button>
+                <button id="btn-pick-start-map" class="btn btn-ghost btn-xs" type="button" title="Pick on map">Map</button>
+                <button id="btn-clear-start" class="btn btn-ghost btn-xs hidden" type="button" title="Clear start">×</button>
+              </div>
+              <div id="start-suggestions" class="inline-suggestions hidden"></div>
+            </div>
+
+            <div class="anchor-field-wrap" id="end-point-row">
+              <div class="anchor-row">
+                <span class="pin-tag pin-end">E</span>
+                <div class="anchor-info">
+                  <label class="anchor-label" for="end-address-input">Final destination</label>
+                  <input
+                    id="end-address-input"
+                    class="anchor-input"
+                    type="text"
+                    maxlength="120"
+                    placeholder="Type address, hotel, station (Auto if blank)"
+                    autocomplete="off"
+                  />
+                </div>
+                <button id="btn-search-end" class="btn btn-secondary btn-xs" type="button" title="Search end address">Find</button>
+                <button id="btn-pick-end-map" class="btn btn-ghost btn-xs" type="button" title="Pick on map">Map</button>
+                <button id="btn-clear-end" class="btn btn-ghost btn-xs hidden" type="button" title="Clear end">×</button>
+              </div>
+              <div id="end-suggestions" class="inline-suggestions hidden"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Place Search (Add Middle Play/Food Stop) -->
+        <section class="panel-card">
+          <div class="panel-header">
+            <h2>Add Middle Stop (Eat / Play)</h2>
+            <span class="hint-text">Attraction, park, mall, or restaurant</span>
+          </div>
+          <form id="search-form" class="search-row">
+            <input
+              id="search-input"
+              type="text"
+              placeholder="e.g. 夫子庙, 南京博物院, 玄武湖, 德基广场..."
+              maxlength="100"
+              autocomplete="off"
+            />
+            <button id="btn-search" class="btn btn-primary btn-sm" type="submit">Search</button>
+          </form>
+          <div id="search-results" class="search-results hidden"></div>
+        </section>
+
+        <!-- Tabs: Timeline / Stops Catalog / Saved Trips -->
+        <div class="tabs-bar" role="tablist">
+          <button class="tab-btn active" data-tab="timeline" type="button">Route Schedule</button>
+          <button class="tab-btn" data-tab="stops" type="button">All Stops (<span id="selected-count-badge">0</span>)</button>
+          <button class="tab-btn" data-tab="trips" type="button">Saved Trips</button>
+        </div>
+
+        <!-- Tab 1: Planned Timeline -->
+        <section id="tab-timeline" class="tab-panel active">
+          <div class="panel-actions">
+            <button id="btn-open-save-trip" class="btn btn-secondary btn-sm" type="button">Save This Trip</button>
+            <button id="btn-replan" class="btn btn-ghost btn-sm" type="button">Replan Now</button>
+          </div>
+          <div id="timeline-list" class="timeline-list"></div>
+        </section>
+
+        <!-- Tab 2: All Stores & Custom Stops -->
+        <section id="tab-stops" class="tab-panel hidden">
+          <div class="panel-actions wrap">
+            <button id="btn-select-all" class="btn btn-ghost btn-xs" type="button">Select All</button>
+            <button id="btn-select-compact" class="btn btn-ghost btn-xs" type="button">Quick 8-Stop Day</button>
+            <button id="btn-clear-all" class="btn btn-ghost btn-xs" type="button">Clear Selection</button>
+          </div>
+
+          <div class="subsection-title">Custom Stops (Play / Food / Anchors)</div>
+          <div id="custom-stops-list" class="stops-list"></div>
+
+          <div class="subsection-title">Nanjing Foodie Vlog Spots (23)</div>
+          <div id="catalog-stops-list" class="stops-list"></div>
+        </section>
+
+        <!-- Tab 3: Saved Trips -->
+        <section id="tab-trips" class="tab-panel hidden">
+          <form id="save-trip-form" class="save-trip-form">
+            <input id="trip-name-input" type="text" maxlength="120" placeholder="Trip name (e.g. 南京一日吃玩路线)" required />
+            <button class="btn btn-primary btn-sm" type="submit">Save</button>
+          </form>
+          <div id="saved-trips-list" class="saved-trips-list"></div>
+        </section>
+      </aside>
+
+      <!-- Right Map Stage -->
+      <section class="map-stage">
+        <div class="map-toolbar">
+          <button class="map-mode-btn active" data-map-mode="browse" type="button">Browse</button>
+          <button class="map-mode-btn" data-map-mode="start" type="button">📍 Click Map: Start</button>
+          <button class="map-mode-btn" data-map-mode="end" type="button">🏁 Click Map: End</button>
+          <button class="map-mode-btn" data-map-mode="play" type="button">🎡 Click Map: Play Stop</button>
+        </div>
+
+        <div id="map-pick-banner" class="map-pick-banner hidden">
+          <span id="map-pick-text">Click anywhere on the map to place a pin.</span>
+          <button id="btn-cancel-map-pick" class="btn btn-ghost btn-xs" type="button">Cancel</button>
+        </div>
+
+        <div id="map" class="map-canvas"></div>
+
+        <!-- Custom Pin Modal (appears on map click or adding custom stop) -->
+        <div id="pin-modal" class="modal-backdrop hidden">
+          <div class="modal-card">
+            <h3 id="pin-modal-title">Add Custom Place</h3>
+            <form id="pin-modal-form" class="modal-form">
+              <label>
+                <span>Place Name</span>
+                <input id="pin-name" type="text" maxlength="120" required />
+              </label>
+              <label>
+                <span>Type</span>
+                <select id="pin-category">
+                  <option value="play">Play / Attraction / Activity</option>
+                  <option value="food">Restaurant / Cafe / Food</option>
+                  <option value="anchor">Hotel / Station / Anchor</option>
+                </select>
+              </label>
+              <div class="form-row-2">
+                <label>
+                  <span>Opening Hours (optional)</span>
+                  <input id="pin-hours" type="text" maxlength="80" placeholder="e.g. 09:00-17:30" />
+                </label>
+                <label>
+                  <span>Stay (minutes)</span>
+                  <input id="pin-stay" type="number" min="0" max="480" value="60" />
+                </label>
+              </div>
+              <div class="coords-caption" id="pin-coords-caption"></div>
+              <div class="modal-actions">
+                <button id="btn-pin-cancel" class="btn btn-ghost" type="button">Cancel</button>
+                <button class="btn btn-primary" type="submit">Add &amp; Replan</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- Amap Search Key Settings Modal -->
+        <div id="amap-modal" class="modal-backdrop hidden">
+          <div class="modal-card">
+            <h3>Amap Place Search (高德搜索)</h3>
+            <p class="auth-note" id="amap-modal-status">
+              Paste your Amap WebService (Web服务) key once for accurate Chinese addresses, hotels, and POI search. Stored server-side only for your account.
+            </p>
+            <form id="amap-modal-form" class="modal-form" style="margin-top: 10px;">
+              <label>
+                <span>Amap WebService Key (Web服务)</span>
+                <input id="amap-key-input" type="password" maxlength="128" placeholder="Paste your Amap Web服务 key..." autocomplete="off" />
+              </label>
+              <div id="amap-modal-error" class="error-text hidden"></div>
+              <div class="modal-actions">
+                <button id="btn-amap-remove" class="btn btn-ghost hidden" type="button">Remove Key</button>
+                <button id="btn-amap-cancel" class="btn btn-ghost" type="button">Close</button>
+                <button id="btn-amap-save" class="btn btn-primary" type="submit">Save &amp; Verify</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

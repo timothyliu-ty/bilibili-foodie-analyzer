@@ -24,7 +24,10 @@ def test_js_tsp_matches_python_shared_vectors_and_asymmetric_costs() -> None:
 
     script = f"""
     const fs = require('fs');
-    const {{ solveTsp, computePathCost }} = require({json.dumps(str(tsp_js))});
+    const vm = require('vm');
+    const sandbox = {{ module: {{ exports: {{}} }}, exports: {{}} }};
+    vm.runInNewContext(fs.readFileSync({json.dumps(str(tsp_js))}, 'utf8'), sandbox);
+    const {{ solveTsp, computePathCost }} = sandbox.module.exports;
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
     const out = input.map(c => {{
       const sol = solveTsp(c.durations, c.distances, c.start_idx, 13);

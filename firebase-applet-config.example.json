@@ -1,0 +1,11 @@
+{
+  "version": "2",
+  "projectNumber": "YOUR_PROJECT_NUMBER",
+  "projectId": "your-gcp-project-id",
+  "appId": "1:YOUR_PROJECT_NUMBER:web:YOUR_WEB_APP_ID",
+  "storageBucket": "your-gcp-project-id.firebasestorage.app",
+  "apiKey": "YOUR_FIREBASE_WEB_API_KEY",
+  "authDomain": "your-gcp-project-id.firebaseapp.com",
+  "messagingSenderId": "YOUR_PROJECT_NUMBER",
+  "firestoreDatabaseId": "foodie-planner-db"
+}

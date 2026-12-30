@@ -1,0 +1,125 @@
+rules_version = '2';
+
+// Replace owner@example.com with your personal Google account email before releasing to Firestore.
+// Release command:
+//   gcloud alpha firebase security-rules release "cloud.firestore/<DATABASE_ID>" --source=firestore.rules --project="<PROJECT_ID>" --quiet
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAuthorizedOwner() {
+      return isAuthenticated()
+        && request.auth.token.email == 'owner@example.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidIsoTimestampString(value) {
+      return value is string
+        && value.size() >= 10
+        && value.size() <= 40
+        && value.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.0-9]*Z$");
+    }
+
+    function isValidCustomStop(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'category', 'address', 'lat', 'lon',
+          'openHours', 'stayMinutes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'category', 'address', 'lat', 'lon',
+          'openHours', 'stayMinutes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.category is string && data.category in ['play', 'food', 'anchor']
+        && data.address is string && data.address.size() <= 320
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lon is number && data.lon >= -180 && data.lon <= 180
+        && data.openHours is string && data.openHours.size() <= 120
+        && data.stayMinutes is int && data.stayMinutes >= 0 && data.stayMinutes <= 480
+        && isValidIsoTimestampString(data.createdAt)
+        && isValidIsoTimestampString(data.updatedAt);
+    }
+
+    function isValidTrip(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'mode', 'departureTime', 'sameStartEnd',
+          'startPointJson', 'endPointJson', 'selectedStoreIds',
+          'selectedCustomStopIds', 'stayMinutesJson', 'plannedSummaryJson',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'mode', 'departureTime', 'sameStartEnd',
+          'startPointJson', 'endPointJson', 'selectedStoreIds',
+          'selectedCustomStopIds', 'stayMinutesJson', 'plannedSummaryJson',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.mode is string && data.mode in ['transit', 'driving', 'walking']
+        && data.departureTime is string && data.departureTime.matches("^([01][0-9]|2[0-3]):[0-5][0-9]$")
+        && data.sameStartEnd is bool
+        && data.startPointJson is string && data.startPointJson.size() <= 2000
+        && data.endPointJson is string && data.endPointJson.size() <= 2000
+        && data.selectedStoreIds is list && data.selectedStoreIds.size() <= 100
+        && data.selectedCustomStopIds is list && data.selectedCustomStopIds.size() <= 100
+        && data.stayMinutesJson is string && data.stayMinutesJson.size() <= 4000
+        && data.plannedSummaryJson is string && data.plannedSummaryJson.size() <= 8000
+        && isValidIsoTimestampString(data.createdAt)
+        && isValidIsoTimestampString(data.updatedAt);
+    }
+
+    match /catalogStores/{storeId} {
+      allow get, list: if isAuthorizedOwner();
+      allow create, update, delete: if false;
+    }
+
+    match /routeMatrices/{mode} {
+      allow get, list: if isAuthorizedOwner();
+      allow create, update, delete: if false;
+    }
+
+    match /customStops/{stopId} {
+      allow get, list: if isAuthorizedOwner()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthorizedOwner()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidCustomStop(request.resource.data);
+      allow update: if isAuthorizedOwner()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidCustomStop(request.resource.data);
+      allow delete: if isAuthorizedOwner()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /trips/{tripId} {
+      allow get, list: if isAuthorizedOwner()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthorizedOwner()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidTrip(request.resource.data);
+      allow update: if isAuthorizedOwner()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidTrip(request.resource.data);
+      allow delete: if isAuthorizedOwner()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /ownerSecrets/{uid} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
