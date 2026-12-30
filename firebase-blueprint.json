@@ -1,0 +1,112 @@
+{
+  "entities": {
+    "CatalogStore": {
+      "title": "Catalog Store",
+      "description": "Verified restaurant or food store extracted from Bilibili vlogs and seeded by the backend.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string", "maxLength": 64 },
+        "orderIndex": { "type": "integer" },
+        "name": { "type": "string", "maxLength": 200 },
+        "extractedName": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 400 },
+        "city": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "rating": { "type": "string", "maxLength": 40 },
+        "avgPrice": { "type": "string", "maxLength": 40 },
+        "openHours": { "type": "string", "maxLength": 200 },
+        "topDishes": { "type": "array" },
+        "videoRefs": { "type": "array" },
+        "defaultStayMin": { "type": "integer" },
+        "category": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["storeId", "orderIndex", "name", "lat", "lon", "openHours", "defaultStayMin", "category"]
+    },
+    "RouteMatrix": {
+      "title": "Route Matrix",
+      "description": "Precomputed pairwise travel duration and distance matrix for a travel mode.",
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "pattern": "^(transit|driving|walking)$" },
+        "size": { "type": "integer" },
+        "storeIds": { "type": "array" },
+        "durationsSecFlat": { "type": "array" },
+        "distancesMFlat": { "type": "array" }
+      },
+      "required": ["mode", "size", "storeIds", "durationsSecFlat", "distancesMFlat"]
+    },
+    "CustomStop": {
+      "title": "Custom Stop",
+      "description": "User-added place (start/end anchor or middle play/food stop) added by search or map click.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "pattern": "^(play|food|anchor)$" },
+        "address": { "type": "string", "maxLength": 320 },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "openHours": { "type": "string", "maxLength": 120 },
+        "stayMinutes": { "type": "integer" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "name", "category", "address", "lat", "lon", "openHours", "stayMinutes", "createdAt", "updatedAt"]
+    },
+    "Trip": {
+      "title": "Saved Trip",
+      "description": "User-saved single-day itinerary with start/end points, custom stops, business-hours settings, and route summary.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "mode": { "type": "string", "pattern": "^(transit|driving|walking)$" },
+        "departureTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" },
+        "sameStartEnd": { "type": "boolean" },
+        "startPointJson": { "type": "string", "maxLength": 2000 },
+        "endPointJson": { "type": "string", "maxLength": 2000 },
+        "selectedStoreIds": { "type": "array" },
+        "selectedCustomStopIds": { "type": "array" },
+        "stayMinutesJson": { "type": "string", "maxLength": 4000 },
+        "plannedSummaryJson": { "type": "string", "maxLength": 8000 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "mode",
+        "departureTime",
+        "sameStartEnd",
+        "startPointJson",
+        "endPointJson",
+        "selectedStoreIds",
+        "selectedCustomStopIds",
+        "stayMinutesJson",
+        "plannedSummaryJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/catalogStores/{storeId}": {
+      "schema": "CatalogStore",
+      "description": "Server-seeded Nanjing restaurant catalog readable only by the authorized owner."
+    },
+    "/routeMatrices/{mode}": {
+      "schema": "RouteMatrix",
+      "description": "Server-seeded pairwise travel matrices readable only by the authorized owner."
+    },
+    "/customStops/{stopId}": {
+      "schema": "CustomStop",
+      "description": "Owner-created custom places (play stops, hotels, stations, or map pins)."
+    },
+    "/trips/{tripId}": {
+      "schema": "Trip",
+      "description": "Owner-saved single-day trip itineraries and computed business-hours plans."
+    }
+  }
+}

@@ -40,7 +40,30 @@ Useful flags:
 - `--keep-video` — keep the downloaded raw MP4 after Stage 2 (deleted by default).
 - `--force-refresh` — bypass stage caches.
 
+## Hosted Web Route Planner (Business Hours + Custom Stops)
+
+The repository also includes a private Node.js + Vite web application ([server.js](server.js), [web/](web/), [lib/planner.js](lib/planner.js)) for single-day business-hours route planning with editable Starting Point / Final Destination (including Round Trip), live place search, and click-on-map custom ("play") stops rendered on Amap (`GCJ-02`) tiles.
+
+### Local / Cloud Run Setup
+
+1. Copy the template config files and fill in your own Google Cloud / Firebase project details:
+   ```bash
+   cp .firebaserc.example .firebaserc
+   cp firebase-applet-config.example.json firebase-applet-config.json
+   cp firestore.rules.example firestore.rules
+   ```
+   Replace `owner@example.com` in `firestore.rules` with your verified Google Account email and release the rules to your Firestore database.
+2. Install, test, build, and run:
+   ```bash
+   bun install
+   bun run test
+   bun run build
+   ALLOWED_OWNER_EMAIL="you@example.com" bun run start
+   ```
+   `ALLOWED_OWNER_EMAIL` is required (server fails closed if unset). Optional: `NOMINATIM_CONTACT` to customize the Nominatim `User-Agent` contact string.
+
 ## Notes
 
-- **Map tiles:** The generated HTML inlines Leaflet JS/CSS (zero CDN dependency) and defaults to Amap standard web tiles (`webrd0{1-4}.is.autonavi.com`, GCJ-02 native) with a Carto WGS-84 alternate layer and an offline canvas fallback. Note that direct Amap tile URL usage is intended for personal local viewing and may be subject to Amap's Terms of Service for commercial/public deployments.
+- **Map tiles:** The generated HTML and web planner use Amap standard web tiles (`webrd0{1-4}.is.autonavi.com`, GCJ-02 with WGS-84 ↔ GCJ-02 conversion in [lib/geo.js](lib/geo.js)). Note that direct Amap tile URL usage is intended for personal viewing and may be subject to Amap's Terms of Service for commercial/public deployments.
 - **Dianping enrichment:** Because automated requests to `dianping.com` from cloud IPs trigger `verify.meituan.com` anti-bot verification, this tool combines Amap POI business metadata with Alibaba Cloud Bailian web search (`enable_search: true`) and provides direct Dianping search links on every card (comments are omitted).
+
